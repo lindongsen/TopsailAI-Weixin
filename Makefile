@@ -304,8 +304,8 @@ release:
 		exit 1; \
 	fi
 	@release_tag="v$(BASE_VERSION)"; \
-	if [ -n "$$(git tag --list "$$release_tag")"; then \
-		next_revision=$(( $(REVISION) + 1 )); \
+	if [ -n "$$(git tag --list "$$release_tag")" ]; then \
+		next_revision=$$(( $(REVISION) + 1 )); \
 		echo "[release] FAIL: tag $$release_tag already exists; a tag is never moved." >&2; \
 		echo "[release] to repackage the released version $(BASE_VERSION), run: make release REVISION=$$next_revision" >&2; \
 		exit 1; \
