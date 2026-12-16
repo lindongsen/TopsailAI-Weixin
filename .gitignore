@@ -22,3 +22,5 @@ __pycache__/
 # The agent workspace is runtime data, not source. The service's configured
 # workspace is the agent workspace folder, which lives outside this project.
 workspace/
+# Build output (make deb). Delivery artifacts are archived outside the repo.
+dist/
