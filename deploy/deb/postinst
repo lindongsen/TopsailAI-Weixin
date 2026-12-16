@@ -1,0 +1,30 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-11-25
+# Purpose: Prepare the private state directory after unpacking the package.
+#
+# The service is deliberately NOT started here. The listener needs a bot token
+# that only a QR login can create, so starting it now would only produce a
+# restart loop. The operator runs scripts/login.sh, then
+# scripts/install-service.sh, which installs and starts the unit.
+
+set -euo pipefail
+
+INSTALL_DIR="__INSTALL_DIR__"
+STATE_DIR="${INSTALL_DIR}/.state"
+
+function log() {
+    echo "[topsailai-weixin] $*"
+}
+
+# The state directory holds credentials.json (0600) and the bridge socket, so it
+# is created private. `install -d` keeps an existing directory's mode untouched.
+install -d -m 0700 "${STATE_DIR}"
+install -d -m 0755 "${INSTALL_DIR}/workspace"
+
+log "installed under ${INSTALL_DIR}"
+log "next: ${INSTALL_DIR}/scripts/login.sh   (scan the QR code once)"
+log "then: ${INSTALL_DIR}/scripts/install-service.sh   (as root)"
+
+exit 0

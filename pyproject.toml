@@ -1,0 +1,16 @@
+[project]
+name = "topsailai-weixin"
+version = "0.1.0"
+description = "WeChat iLink Bot bridge for TopsailAI agents"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42.0",
+    "qrcode>=8.0",
+    "weixin-bot-sdk==0.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-bdd>=9.0.1",
+]

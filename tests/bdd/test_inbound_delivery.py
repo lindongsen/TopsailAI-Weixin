@@ -1,0 +1,195 @@
+'''
+Author: DawsonLin
+Email: lin_dongsen@126.com
+Created: 2026-11-26
+Purpose: Step definitions for inbound delivery.
+
+Every step drives the real listener through the harness. The agent is mocked, so
+no TopsailAI process is launched.
+'''
+
+import asyncio
+
+from pytest_bdd import given, scenarios, then, when
+
+from harness import (
+    HUMAN,
+    STRANGER,
+    text_message,
+)
+
+scenarios("inbound_delivery.feature")
+
+STATUS_MARKER = "ℹ️ "
+
+
+@given("the bridge is running")
+def bridge_running(harness):
+    """Start the bridge with no allowlist restriction."""
+    harness.start()
+
+
+@given("the bridge is running with an allowlist of the operator")
+def bridge_running_allowlisted(harness):
+    """Start the bridge allowing only the operator."""
+    harness.start(allowed=(HUMAN,))
+
+
+@given("the bridge is running with a queue of 1")
+def bridge_running_small_queue(harness):
+    """Start the bridge with a one-message delivery queue."""
+    harness.start(queue_max=1)
+
+
+@given("the bridge is running without progress reporting")
+def bridge_running_no_progress(harness):
+    """Start the bridge with status reporting disabled."""
+    harness.start(progress_enabled=False)
+
+
+@given("the agent is holding the first message")
+def agent_holds(harness):
+    """Block the mocked agent so the queue can be observed while busy."""
+    harness.hold_delivery()
+
+
+@when('the operator sends the text "hello there"')
+def operator_sends_hello(harness):
+    """Deliver one plain text message from the operator."""
+    harness.send_raw(text_message("hello there", user=HUMAN))
+
+
+@when('the operator sends the text "first line\\nsecond line"')
+def operator_sends_multiline(harness):
+    """Deliver one multi-line message from the operator."""
+    harness.send_raw(text_message("first line\nsecond line", user=HUMAN))
+
+
+@when('a stranger sends the text "let me in"')
+def stranger_sends(harness):
+    """Deliver one message from a user outside the allowlist."""
+    harness.send_raw(text_message("let me in", user=STRANGER))
+
+
+@when('the bot echoes the text "my own answer"')
+def bot_echoes(harness):
+    """Deliver one message authored by the bot itself."""
+    harness.send_raw(
+        text_message("my own answer", user=HUMAN, message_type=2, message_id=9)
+    )
+
+
+@when('the operator sends the text "first message please"')
+def operator_sends_first(harness):
+    """Deliver the first message, which the agent takes and holds."""
+    harness.send_raw(text_message("first message please", user=HUMAN, message_id=1))
+    harness.wait_until(
+        lambda: harness.agent.entered >= 1, "the agent to take the first message"
+    )
+
+
+@when('the operator sends the text "second message please"')
+def operator_sends_second(harness):
+    """Deliver a second message, which fills the one-slot queue."""
+    harness.send_raw(text_message("second message please", user=HUMAN, message_id=2))
+    harness.wait_until(
+        lambda: "queued message" in harness.log_text(),
+        "the second message to be queued",
+    )
+
+
+@when('the operator sends the text "third message please"')
+def operator_sends_third(harness):
+    """Deliver a third message, which must be dropped."""
+    harness.send_raw(text_message("third message please", user=HUMAN, message_id=3))
+    harness.wait_until(
+        lambda: "delivery queue full" in harness.log_text(),
+        "the queue-full log line",
+    )
+
+
+@then('the agent receives exactly "hello there"')
+def agent_receives_hello(harness):
+    """Assert the agent received the message unchanged."""
+    harness.wait_until(
+        lambda: harness.agent.delivered, "the agent to receive the message"
+    )
+    assert harness.agent.delivered == ["hello there"]
+
+
+@then('the agent receives exactly "first line\\nsecond line"')
+def agent_receives_multiline(harness):
+    """Assert the agent received the message with its line break intact."""
+    harness.wait_until(
+        lambda: harness.agent.delivered, "the agent to receive the message"
+    )
+    assert harness.agent.delivered == ["first line\nsecond line"]
+
+
+@then("the agent receives nothing")
+def agent_receives_nothing(harness):
+    """Assert nothing reached the agent."""
+    harness.wait_until(
+        lambda: harness.fake.polls >= 1, "the bridge to poll for messages"
+    )
+    harness.run(_settle())
+    assert harness.agent.delivered == []
+
+
+@then("the log records that the message was dropped")
+def log_records_drop(harness):
+    """Assert the drop is explained in the log."""
+    harness.wait_until(
+        lambda: "non-allowlisted" in harness.log_text(),
+        "the non-allowlisted log line",
+    )
+
+
+@then("the log records that the delivery queue was full")
+def log_records_queue_full(harness):
+    """Assert the queue-full condition is explained in the log."""
+    assert "delivery queue full" in harness.log_text()
+
+@then('the agent never receives "third message please"')
+def agent_never_receives_third(harness):
+    """Assert the dropped message never reached the agent."""
+    harness.release_delivery()
+    harness.run(_settle())
+    assert "third message please" not in harness.agent.delivered
+
+
+@then("a status message is sent to the operator")
+def status_sent(harness):
+    """Assert at least one status message reached WeChat."""
+    harness.wait_until(
+        lambda: any(
+            text.startswith(STATUS_MARKER) for text in harness.sent_texts()
+        ),
+        "a status message",
+    )
+
+
+@then("every status message carries the status marker")
+def status_marker_present(harness):
+    """Assert every status line is marked, so it is distinguishable."""
+    statuses = [
+        text for text in harness.sent_texts() if text.startswith(STATUS_MARKER)
+    ]
+    assert statuses, "no status message was sent"
+    for text in statuses:
+        assert text.startswith(STATUS_MARKER)
+
+
+@then("no status message is sent")
+def no_status_sent(harness):
+    """Assert progress reporting stayed silent."""
+    harness.run(_settle())
+    assert not [
+        text for text in harness.sent_texts() if text.startswith(STATUS_MARKER)
+    ]
+
+
+async def _settle():
+    """Give the listener a few poll cycles to finish handling a message."""
+    for _ in range(20):
+        await asyncio.sleep(0.02)

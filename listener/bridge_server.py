@@ -1,0 +1,635 @@
+'''
+Author: DawsonLin
+Email: lin_dongsen@126.com
+Created: 2026-11-24
+Purpose: Serve the local bridge socket that the weixin tool module calls.
+
+The tool module is stdlib-only and never talks to WeChat. It sends one JSON
+line to this socket and reads one JSON line back. The listener owns the bot
+token and the long-poll cursor, so the tool cannot corrupt either.
+
+The socket is created with mode 0600 inside a 0700 directory: it can send
+messages as the operator's WeChat bot, so another local user must not reach it.
+'''
+
+import asyncio
+import hashlib
+import json
+import os
+import socket
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from state import ListenerState
+
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_TEXT_CHARS = 8000
+
+# One entry per agent that has delivered an answer. Bounded because an ai_team
+# session can start an unbounded number of members, and an unbounded map would
+# grow until the process is killed. Eviction only costs one duplicate check.
+MAX_AGENT_DIGESTS = 200
+
+# A mid-turn reply and the final answer both arrive as plain WeChat text, so
+# without a marker the operator cannot tell an interim answer from the result.
+# The marker follows the existing status convention: English, and a distinctive
+# leading symbol. It is added after the length check, so the documented limit
+# still measures the agent's own text.
+REPLY_PREFIX = "💬 [Reply] "
+
+SendText = Callable[[str, str], Awaitable[None]]
+
+# Feeds one synthetic inbound message through the listener's own intake, so an
+# injected message passes the same allowlist, command dispatch, short-message
+# guard and queue as a message that arrived from WeChat. The listener supplies
+# this callback; the bridge never reimplements those gates.
+InjectInbound = Callable[[str, str, str], Awaitable[None]]
+
+
+class BridgeServer:
+    """Unix-socket server exposing send, recent and status to the tool."""
+
+    def __init__(
+        self,
+        socket_path: str,
+        state: ListenerState,
+        send_text: SendText,
+        inject_inbound: InjectInbound | None = None,
+        operator_user: str = "",
+    ) -> None:
+        """Store the socket location, shared state and callbacks.
+
+        Args:
+            socket_path (str): Absolute path of the bridge socket.
+            state (ListenerState): Shared listener state.
+            send_text (SendText): Coroutine that sends text to one user.
+            inject_inbound (InjectInbound | None): Coroutine that feeds one
+                synthetic inbound message through the listener's own intake.
+                Optional so a test can build a server without a listener.
+            operator_user (str): The single operator this bridge may address
+                when no WeChat conversation is waiting. Empty disables the
+                fallback, so a bridge with no configured operator keeps the
+                original refuse-when-nothing-is-pending behaviour.
+        """
+        self._socket_path = socket_path
+        self._state = state
+        self._send_text = send_text
+        self._inject_inbound = inject_inbound
+        self._operator_user = operator_user
+        self._server: asyncio.AbstractServer | None = None
+        # Last delivered answer digest per agent, oldest first. It exists so one
+        # agent cannot deliver the identical answer twice; it is not a rate
+        # limit, and the human explicitly removed every window and count limit.
+        self._last_agent_digest: dict[str, str] = {}
+
+    async def start(self) -> None:
+        """Bind the socket and start accepting connections.
+
+        Raises:
+            OSError: When the socket path cannot be bound.
+        """
+        directory = os.path.dirname(self._socket_path)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        self._remove_stale_socket()
+
+        self._server = await asyncio.start_unix_server(
+            self._handle_client,
+            path=self._socket_path,
+        )
+        os.chmod(self._socket_path, 0o600)
+
+    def _remove_stale_socket(self) -> None:
+        """Remove a leftover socket file, but never steal a live one.
+
+        A socket file left behind by a crashed run is safe to remove. A socket
+        that still answers belongs to a running listener: unlinking it would
+        orphan that process, which keeps polling WeChat while its reply path
+        silently dies. So a live socket is refused instead of replaced.
+
+        Raises:
+            OSError: When the path holds a live socket or a non-socket file.
+        """
+        try:
+            mode = os.lstat(self._socket_path).st_mode
+        except FileNotFoundError:
+            return
+        if not socket_is_socket(mode):
+            raise OSError(
+                f"{self._socket_path} exists and is not a socket; refusing to replace it"
+            )
+        if socket_is_live(self._socket_path):
+            raise OSError(
+                f"{self._socket_path} is served by a running listener; "
+                "refusing to steal it"
+            )
+        os.unlink(self._socket_path)
+
+    async def stop(self) -> None:
+        """Stop accepting connections and remove the socket file."""
+        if self._server is not None:
+            self._server.close()
+            await self._server.wait_closed()
+            self._server = None
+        try:
+            os.unlink(self._socket_path)
+        except FileNotFoundError:
+            pass
+
+    async def _handle_client(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        """Serve one request and close the connection.
+
+        Args:
+            reader (asyncio.StreamReader): Request stream.
+            writer (asyncio.StreamWriter): Reply stream.
+        """
+        try:
+            raw = await reader.readline()
+        except ValueError:
+            # The stream limit fired before a full line arrived, which means the
+            # request is larger than the documented maximum. Report the same
+            # error the size guard uses instead of leaking the reader's own
+            # exception text.
+            reply = {"ok": False, "error": "empty or oversized request"}
+        else:
+            try:
+                reply = await self._dispatch(raw)
+            except Exception as error:
+                reply = {"ok": False, "error": f"{type(error).__name__}: {error}"}
+
+        try:
+            writer.write(json.dumps(reply, ensure_ascii=False).encode("utf-8") + b"\n")
+            await writer.drain()
+        except (ConnectionError, BrokenPipeError):
+            pass
+        finally:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except (ConnectionError, BrokenPipeError):
+                pass
+
+    async def _dispatch(self, raw: bytes) -> dict[str, Any]:
+        """Decode one request and route it to the matching action.
+
+        Args:
+            raw (bytes): One JSON request line.
+
+        Returns:
+            dict[str, Any]: The reply body.
+        """
+        if not raw or len(raw) > MAX_REQUEST_BYTES:
+            return {"ok": False, "error": "empty or oversized request"}
+
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            return {"ok": False, "error": f"invalid JSON request: {error}"}
+
+        if not isinstance(request, dict):
+            return {"ok": False, "error": "request must be a JSON object"}
+
+        action = request.get("action")
+        if action == "send":
+            return await self._action_send(request)
+        if action == "reply_pending":
+            return await self._action_reply_pending(request)
+        if action == "reply_agent":
+            return await self._action_reply_agent(request)
+        if action == "notify_pending":
+            return await self._action_notify_pending(request)
+        if action == "reply_now":
+            return await self._action_reply_now(request)
+        if action == "recent":
+            return self._action_recent(request)
+        if action == "inject_inbound":
+            return await self._action_inject_inbound(request)
+        if action == "status":
+            return self._action_status()
+        return {"ok": False, "error": f"unknown action: {action!r}"}
+
+    async def _action_send(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send text to one user using the cached context token.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Success or a reason the send was refused.
+        """
+        user_id = request.get("to")
+        text = request.get("text")
+
+        if not isinstance(user_id, str) or not user_id.strip():
+            return {"ok": False, "error": "parameter 'to' must be a non-empty string"}
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "parameter 'text' must be a non-empty string"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {
+                "ok": False,
+                "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        user_id = user_id.strip()
+        if not self._state.context_token_for(user_id):
+            return {
+                "ok": False,
+                "error": (
+                    f"no conversation with {user_id}; WeChat only allows a reply "
+                    "after that user messages the bot"
+                ),
+            }
+
+        try:
+            await self._send_text(user_id, text)
+        except Exception as error:
+            self._state.set_error(f"send failed: {type(error).__name__}: {error}")
+            return {"ok": False, "error": f"send failed: {error}"}
+
+        return {"ok": True}
+
+    async def _action_reply_pending(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send text to the conversation that is waiting for a reply.
+
+        The reply hook runs after every final answer, so it must not guess a
+        recipient. The listener records the conversation that just messaged the
+        bot, and this action consumes that marker atomically. When nothing is
+        pending the answer belongs to a turn that WeChat did not start, so it is
+        deliberately not sent anywhere.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Whether a reply was sent, and to whom.
+        """
+        text = request.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "parameter 'text' must be a non-empty string"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {
+                "ok": False,
+                "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        user_id = self._state.take_pending_reply()
+        if not user_id:
+            return {"ok": True, "sent": False, "reason": "no pending weixin reply"}
+
+        if not self._state.context_token_for(user_id):
+            return {
+                "ok": True,
+                "sent": False,
+                "reason": f"no context token for {user_id}",
+            }
+
+        try:
+            await self._send_text(user_id, text)
+        except Exception as error:
+            # The claim was taken before the send, so a failed send would drop
+            # the answer: the next hook in the same turn finds no marker and
+            # silently skips. In ai_team mode the Manager and every member share
+            # one marker and one hook, so the first hook to finish claims it and
+            # a transient platform failure there loses the answer for everyone.
+            # Put the conversation back so the next hook can still deliver it.
+            self._state.restore_pending_reply(user_id)
+            self._state.set_error(f"reply failed: {type(error).__name__}: {error}")
+            return {"ok": False, "error": f"reply failed: {error}", "to": user_id}
+
+        return {"ok": True, "sent": True, "to": user_id}
+
+    async def _action_reply_agent(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Deliver one agent's final answer without consuming the marker.
+
+        Every agent in an ai_team session shares one pending-reply marker, and
+        the consuming action lets the first agent to finish take the recipient
+        away from every other agent. The manager has the longest turn, so it
+        loses almost every time and its answer never reaches WeChat.
+
+        This action therefore peeks the marker instead of consuming it: the
+        recipient stays available for the next agent, so the manager and every
+        member can each deliver their own answer. When no conversation is
+        waiting the configured operator is addressed, which is the same
+        recipient `reply_now` already falls back to, so a turn started from
+        another channel still reaches the operator.
+
+        The human explicitly removed every window and rate limit, so there is
+        no time bound and no per-turn count. The only suppression is identical
+        text from the same agent, which stops one agent from delivering the
+        same answer twice and is not a rate limit.
+
+        Args:
+            request (dict[str, Any]): The decoded request. `text` is the answer
+                and `agent_id` identifies the sender.
+
+        Returns:
+            dict[str, Any]: Whether the answer was sent, and to whom.
+        """
+        text = request.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "parameter 'text' must be a non-empty string"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {
+                "ok": False,
+                "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        agent_id = request.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id.strip():
+            return {
+                "ok": False,
+                "error": "parameter 'agent_id' must be a non-empty string",
+            }
+        agent_id = agent_id.strip()
+
+        user_id = self._state.peek_pending_reply() or self._operator_user
+        if not user_id:
+            return {"ok": True, "sent": False, "reason": "no pending weixin reply"}
+
+        if not self._state.context_token_for(user_id):
+            return {
+                "ok": True,
+                "sent": False,
+                "reason": f"no context token for {user_id}",
+            }
+
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        if self._last_agent_digest.get(agent_id) == digest:
+            return {
+                "ok": True,
+                "sent": False,
+                "reason": f"duplicate answer from {agent_id}",
+            }
+
+        try:
+            await self._send_text(user_id, text)
+        except Exception as error:
+            # The marker was never consumed, so a failed send needs no restore:
+            # the next agent, and a retry of this one, still find the recipient.
+            self._state.set_error(f"reply failed: {type(error).__name__}: {error}")
+            return {"ok": False, "error": f"reply failed: {error}", "to": user_id}
+
+        self._remember_agent_digest(agent_id, digest)
+        return {"ok": True, "sent": True, "to": user_id, "agent_id": agent_id}
+
+    def _remember_agent_digest(self, agent_id: str, digest: str) -> None:
+        """Record the last delivered answer digest for one agent.
+
+        The map is bounded because an ai_team session can start an unbounded
+        number of members over its lifetime, and an unbounded map would grow
+        until the process is killed. Eviction only costs one duplicate check.
+
+        Args:
+            agent_id (str): The agent that just delivered.
+            digest (str): Digest of the delivered text.
+        """
+        self._last_agent_digest.pop(agent_id, None)
+        self._last_agent_digest[agent_id] = digest
+        while len(self._last_agent_digest) > MAX_AGENT_DIGESTS:
+            self._last_agent_digest.pop(next(iter(self._last_agent_digest)))
+
+    async def _action_notify_pending(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send text to the waiting conversation without consuming the marker.
+
+        The before-input hook fires when the agent is about to read a message,
+        which is earlier than the final answer. It reports the prompt the agent
+        is waiting for, so the operator can see in WeChat what the agent wants.
+        The marker must survive this call: consuming it here would leave the
+        answer hook with nothing to send to, and the answer would be lost.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Whether the notice was sent, and to whom.
+        """
+        return await self._send_to_pending(request, "notice")
+
+    async def _action_reply_now(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send text to the waiting conversation mid-turn, keeping the marker.
+
+        The agent calls this through the weixin_chat-reply tool when the operator
+        asks something while a task is still running. The reply has to reach the
+        conversation immediately and the turn has to continue afterwards, so the
+        marker is peeked rather than consumed: the final answer still needs a
+        recipient, and consuming it here would drop that answer.
+
+        This is the one action allowed to fall back to the configured operator
+        when no conversation is waiting. The reason is that the operator can
+        drive the agent from a channel that never reaches WeChat — the ai_team
+        input path, a cluster delivery, a scheduler task — and in that case no
+        inbound message exists, so no marker is ever set and the reply would be
+        refused forever. The fallback is deliberately narrow:
+
+        - it applies only here, never to the automatic hooks, because a hook
+          runs on every turn and would message the operator about turns that
+          have nothing to do with him;
+        - it addresses the configured operator, never "whoever last messaged
+          the bot", so it is a configured recipient rather than a guess;
+        - it is disabled when no operator is configured, so an empty allowlist
+          keeps the original refuse-when-nothing-is-pending behaviour.
+
+        The reply is prefixed so the operator can tell an interim answer from the
+        final result, which arrives unprefixed when the turn ends.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Whether the reply was sent, and to whom.
+        """
+        return await self._send_to_pending(
+            request, "reply", REPLY_PREFIX, allow_operator_fallback=True
+        )
+
+    async def _send_to_pending(
+        self,
+        request: dict[str, Any],
+        label: str,
+        prefix: str = "",
+        allow_operator_fallback: bool = False,
+    ) -> dict[str, Any]:
+        """Send text to the pending conversation without consuming the marker.
+
+        Both the notice hook and the mid-turn reply tool address the same
+        conversation and must both leave the marker intact, so they share one
+        implementation and differ only in the name recorded on failure, in the
+        optional prefix, and in whether the configured operator may be used when
+        nothing is pending.
+
+        The prefix is applied after the length check so the documented limit
+        still measures the caller's own text, and so a prefixed message can
+        never exceed the limit by the width of the prefix.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+            label (str): Short name used in the recorded error, for example
+                "notice" or "reply".
+            prefix (str): Marker prepended to the delivered text, or empty.
+            allow_operator_fallback (bool): Whether to address the configured
+                operator when no conversation is waiting. Only the mid-turn
+                reply sets this; the automatic hooks must not, because they run
+                on every turn.
+
+        Returns:
+            dict[str, Any]: Whether the text was sent, and to whom.
+        """
+        text = request.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "parameter 'text' must be a non-empty string"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {
+                "ok": False,
+                "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        user_id = self._state.peek_pending_reply()
+        if not user_id and allow_operator_fallback:
+            # No WeChat conversation is waiting, so this turn was started from
+            # another channel. The configured operator is the only recipient the
+            # bridge may address without a marker; an empty value keeps the
+            # original refusal instead of guessing someone.
+            user_id = self._operator_user
+        if not user_id:
+            return {"ok": True, "sent": False, "reason": "no pending weixin reply"}
+
+        if not self._state.context_token_for(user_id):
+            return {
+                "ok": True,
+                "sent": False,
+                "reason": f"no context token for {user_id}",
+            }
+
+        try:
+            await self._send_text(user_id, f"{prefix}{text}")
+        except Exception as error:
+            self._state.set_error(f"{label} failed: {type(error).__name__}: {error}")
+            return {"ok": False, "error": f"{label} failed: {error}", "to": user_id}
+
+        return {"ok": True, "sent": True, "to": user_id}
+
+    async def _action_inject_inbound(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Feed one synthetic message through the listener's inbound intake.
+
+        This is the inbound counterpart of `send`: instead of pushing text out to
+        WeChat, it pushes text in, so a local producer such as a scheduled task
+        can reach the agent exactly the way the operator does. The message is
+        handed to the listener's own intake rather than queued here, so it passes
+        the same allowlist, command dispatch, short-message guard and queue-full
+        check as a real message. Reimplementing those gates here would create a
+        second, weaker path into the agent.
+
+        The message is deliberately marked as injected in the log, so an operator
+        reading the log can tell a synthetic message from one the human typed.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Whether the message was accepted, and by whom.
+        """
+        if self._inject_inbound is None:
+            return {
+                "ok": False,
+                "error": "this listener was started without inbound injection",
+            }
+
+        user_id = request.get("user_id")
+        text = request.get("text")
+        kind = request.get("kind") or "text"
+
+        if not isinstance(user_id, str) or not user_id.strip():
+            return {"ok": False, "error": "parameter 'user_id' must be a non-empty string"}
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "parameter 'text' must be a non-empty string"}
+        if not isinstance(kind, str) or not kind.strip():
+            return {"ok": False, "error": "parameter 'kind' must be a non-empty string"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {
+                "ok": False,
+                "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        user_id = user_id.strip()
+        kind = kind.strip()
+
+        try:
+            await self._inject_inbound(user_id, text, kind)
+        except Exception as error:
+            self._state.set_error(
+                f"inbound injection failed: {type(error).__name__}: {error}"
+            )
+            return {"ok": False, "error": f"inbound injection failed: {error}"}
+
+        return {"ok": True, "injected": True, "user_id": user_id}
+
+    def _action_recent(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Return the newest inbound messages.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: The selected messages.
+        """
+        limit = request.get("limit", 10)
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            return {"ok": False, "error": "parameter 'limit' must be an integer"}
+        if limit < 1 or limit > 50:
+            return {"ok": False, "error": "parameter 'limit' must be between 1 and 50"}
+
+        return {"ok": True, "messages": self._state.recent(limit)}
+
+    def _action_status(self) -> dict[str, Any]:
+        """Return the current login state.
+
+        Returns:
+            dict[str, Any]: Login state, account id, last error, and whether a
+                pending reply marker exists.
+        """
+        return {"ok": True, **self._state.snapshot()}
+
+
+def socket_is_socket(mode: int) -> bool:
+    """Report whether a stat mode describes a Unix socket.
+
+    Args:
+        mode (int): The st_mode value from lstat.
+
+    Returns:
+        bool: True when the path is a socket.
+    """
+    import stat
+
+    return stat.S_ISSOCK(mode)
+
+
+def socket_is_live(path: str, timeout_s: float = 0.5) -> bool:
+    """Report whether a Unix socket still has a process accepting on it.
+
+    A socket file survives a crash, so its presence proves nothing. Connecting
+    is the only reliable test: a live listener accepts, a dead one refuses.
+
+    Args:
+        path (str): Absolute path of the socket.
+        timeout_s (float): Connect timeout in seconds.
+
+    Returns:
+        bool: True when a process accepted the connection.
+    """
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(timeout_s)
+    try:
+        probe.connect(path)
+        return True
+    except (ConnectionRefusedError, FileNotFoundError):
+        return False
+    except OSError:
+        # A timeout or an unexpected error means the socket did not answer, so
+        # it is treated as stale rather than blocking startup forever.
+        return False
+    finally:
+        probe.close()

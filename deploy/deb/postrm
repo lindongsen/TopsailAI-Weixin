@@ -1,0 +1,32 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-11-25
+# Purpose: Keep the bot identity when the package is removed.
+#
+# `.state/credentials.json` is the bot token obtained by a QR scan. Deleting it
+# forces the operator to scan again, so the state directory survives both
+# `remove` and `purge`. Removing it is an explicit operator action, not a
+# side effect of uninstalling the package.
+
+set -euo pipefail
+
+INSTALL_DIR="__INSTALL_DIR__"
+STATE_DIR="${INSTALL_DIR}/.state"
+
+function log() {
+    echo "[topsailai-weixin] $*"
+}
+
+case "${1:-}" in
+    remove|purge)
+        if [ -d "${STATE_DIR}" ]; then
+            log "preserving ${STATE_DIR}; it holds the bot credentials"
+            log "delete it manually only when the bot identity should be discarded"
+        fi
+        ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+esac
+
+exit 0

@@ -1,0 +1,46 @@
+Feature: Inbound delivery
+  The bridge receives WeChat messages and hands them to the agent.
+  Only allowlisted humans reach the agent, bot echoes never do, and the
+  operator is told what happened to the message.
+
+  Scenario: A text message reaches the agent verbatim
+    Given the bridge is running
+    When the operator sends the text "hello there"
+    Then the agent receives exactly "hello there"
+
+  Scenario: A multi-line message keeps its line breaks
+    Given the bridge is running
+    When the operator sends the text "first line\nsecond line"
+    Then the agent receives exactly "first line\nsecond line"
+
+  Scenario: A message from a stranger is dropped
+    Given the bridge is running with an allowlist of the operator
+    When a stranger sends the text "let me in"
+    Then the agent receives nothing
+    And the log records that the message was dropped
+
+  Scenario: A bot echo is never delivered
+    Given the bridge is running
+    When the bot echoes the text "my own answer"
+    Then the agent receives nothing
+
+  Scenario: A full queue drops the message and says so
+    Given the bridge is running with a queue of 1
+    And the agent is holding the first message
+    When the operator sends the text "first message please"
+    And the operator sends the text "second message please"
+    And the operator sends the text "third message please"
+    Then the log records that the delivery queue was full
+    And the agent never receives "third message please"
+
+  Scenario: The operator is told the message arrived
+    Given the bridge is running
+    When the operator sends the text "hello there"
+    Then a status message is sent to the operator
+    And every status message carries the status marker
+
+  Scenario: Progress reporting can be turned off
+    Given the bridge is running without progress reporting
+    When the operator sends the text "hello there"
+    Then the agent receives exactly "hello there"
+    And no status message is sent

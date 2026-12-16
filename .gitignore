@@ -1,0 +1,24 @@
+# Runtime artifacts. Nothing runtime lives in this project any more: the
+# listener's state directory is {TOPSAILAI_HOME}/gateway/topsailai-weixin/workspace/.state
+# and its credentials live beside the real config in that gateway directory.
+# `.state` here is only a compatibility symlink for a process that was already
+# running when the state directory moved, so it is ignored as a whole.
+.state
+.state/*
+
+# Local scratch space for tests and one-off verification scripts.
+.tmp/
+
+# Python bytecode and the uv-managed environment.
+__pycache__/
+*.pyc
+.venv/
+
+# The repo root ignores *.lock, which would drop uv.lock. A lock file is source
+# here: weixin-bot-sdk is a community port, so a fresh resolve could install a
+# different version than the one this project was verified against.
+!uv.lock
+
+# The agent workspace is runtime data, not source. The service's configured
+# workspace is /opt/git/ai/lindongsen/work/workspace, outside this project.
+workspace/

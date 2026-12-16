@@ -1,0 +1,142 @@
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-11-24
+# Purpose: Run the WeChat listener as a resident service that owns the agent.
+#
+# The listener is the long-lived process. It owns the bot token and the
+# getupdates cursor. It does NOT own the agent: every launch, liveness probe and
+# delivery goes through the public `topsailai` CLI, which generates the session
+# id and keeps the agent's launch log. The listener only remembers the most
+# recent session so it can judge liveness after a restart.
+#
+# Install with scripts/install-service.sh, which substitutes the real project
+# path and the operator account into this template.
+
+[Unit]
+Description=TopsailAI WeChat bridge (iLink bot to a topsailai agent)
+Documentation=file:/work/topsailai-weixin/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__PROJECT_DIR__
+# The listener launches the agent through the public `topsailai` CLI, but systemd
+# gives a service a minimal PATH that does not include the CLI's install
+# directory. Without this the launch fails with
+# "[Errno 2] No such file or directory: 'topsailai'" and every inbound message is
+# dropped. install-service.sh resolves the real directory with `command -v`.
+Environment=HOME=__HOME__
+# /opt/go/bin and /opt/gopath/bin are appended so an agent launched by this
+# service can run `go` without an absolute path. /etc/environment does NOT help
+# here: systemd never reads it (only pam_env does, for login/su/sudo/cron), and
+# this explicit Environment=PATH would override it anyway.
+Environment=PATH=__TOPSAILAI_BIN_DIR__:/usr/local/bin:/usr/bin:/bin:/opt/go/bin:/opt/gopath/bin
+Environment=TOPSAILAI_WEIXIN_WORKSPACE=__WORKSPACE_DIR__
+Environment=TOPSAILAI_WEIXIN_STATE_DIR=__GATEWAY_DIR__/workspace/.state
+Environment=TOPSAILAI_WEIXIN_TOKEN_PATH=__GATEWAY_DIR__/credentials.json
+Environment=TOPSAILAI_WEIXIN_CONTEXT_TOKENS_PATH=__GATEWAY_DIR__/context.tokens.json
+Environment=TOPSAILAI_INPUT_PIPE_ENABLED=1
+Environment=TOPSAILAI_CHAT_MULTI_LINE=1
+Environment="TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER=__PROJECT_DIR__/hooks/weixin_reply.py timeout=20 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS"
+# The agent blocks on the session FIFO waiting for a message, and the operator
+# cannot see that prompt. This hook fires immediately before one complete
+# message is read and forwards the prompt to WeChat, so the operator knows the
+# agent is waiting. It peeks at the pending conversation instead of consuming
+# it, because the final answer still has to be delivered.
+Environment="TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE=__PROJECT_DIR__/hooks/weixin_notice.py timeout=10 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS"
+# A yes/no confirmation is read through a different helper than a normal
+# message, so it needs its own binding. The same notice script is reused: it
+# reads TOPSAILAI_INPUT_TIPS and peeks at the pending conversation, so the
+# operator sees the confirmation prompt without consuming the reply marker.
+Environment="TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES=__PROJECT_DIR__/hooks/weixin_notice.py timeout=10 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS"
+# A human decision is read through a third helper, so it needs its own binding.
+# The same notice script is reused: it reads TOPSAILAI_INPUT_TIPS and peeks at
+# the pending conversation, so an operator away from the terminal learns that the
+# agent is blocked on a decision and can answer from the phone.
+Environment="TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION=__PROJECT_DIR__/hooks/weixin_notice.py timeout=10 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS"
+# The agent may answer a waiting conversation mid-turn through one tool, so the
+# operator can ask a question without ending the task. Only this folder is
+# published, and only weixin_chat.py enables itself. weixin_tool.py stays
+# disabled, so the agent still cannot read or answer other people's
+# conversations.
+# The folder is plugin_weixin, never "tools": the loader imports a plugin root as
+# a bare top-level package, so a folder named "tools" resolves to TopsailAI's own
+# tools package and the plugin folder is never scanned.
+# TOPSAILAI_ENABLED_TOOLS is deliberately NOT set: it is an allowlist, and setting
+# it without a "+" entry silently disables every built-in tool not named in it.
+Environment=TOPSAILAI_PLUGIN_TOOLS=__PROJECT_DIR__/plugin_weixin
+
+# glab requests org.freedesktop.secrets on every invocation. Without a bus
+# address, dbus-launch --autolaunch starts a fresh session bus plus a
+# gnome-keyring-daemon for each call, and both are orphaned to PID 1 when glab
+# exits. Measured 2026-12-04: 601 such pairs, 633 MB, and every inotify instance
+# the UID was allowed. Pointing at a nonexistent socket makes the lookup fail
+# fast, so glab proceeds without a keyring; its output is byte-identical either
+# way. Verified: five glab runs added 7 daemons without this line and 0 with it.
+#
+# This is set here rather than in config/weixin.env because ExecStart sources
+# that file with `set -a`, so a value there would override this one.
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-bus-socket
+
+# The guard above only reaches a child that inherits this unit's environment.
+# The agent's exec_cmd builds a whitelist instead of inheriting, and that
+# whitelist drops DBUS_SESSION_BUS_ADDRESS, so every glab call an agent makes
+# still autolaunched a pair. TOPSAILAI_CMD_ENV_KEYS is the existing escape hatch
+# that build_env() appends to its whitelist, so naming the key here carries the
+# guard through exec_cmd without touching source code. It must live in the unit
+# for the same `set -a` reason as the line above.
+Environment=TOPSAILAI_CMD_ENV_KEYS=DBUS_SESSION_BUS_ADDRESS
+
+# config/weixin.env uses ${VAR:-default} so an operator export wins over the
+# file. systemd's EnvironmentFile does NOT expand that shell syntax: it would
+# pass the literal text "${TOPSAILAI_WEIXIN_BASE_URL:-}" as the value, which
+# produced a garbage base URL and crashed the listener on startup. The file is
+# therefore sourced by bash, which is what it was written for.
+# Every start path, including boot and failover-driven `systemctl start`, runs
+# the same preflight. A missing plugin directory or CLI driver fails here with a
+# precise error instead of submitting sessions whose agents immediately exit.
+ExecStartPre=__PROJECT_DIR__/scripts/service-preflight.sh __PROJECT_DIR__ __TOPSAILAI_BIN_DIR__ __UV__
+ExecStart=/bin/bash -c 'set -a; . __GATEWAY_DIR__/weixin.env; set +a; exec __UV__ run --quiet python listener/weixin_listener.py'
+
+# KillMode=process, NOT control-group. systemd sends SIGTERM to every process in
+# the service cgroup for both `restart` and `stop`, so control-group killed the
+# agent on every restart. Measured on 2026-11-25: the agent's supervisor and the
+# agent itself both sat in /system.slice/topsailai-weixin.service, and the restart
+# at 18:40:27 killed the agent before the listener's shutdown hook could run; the
+# hook then logged `target_not_alive`. PPID 1 does not mean cgroup escape: the CLI
+# supervisor is reparented to init but stays in this cgroup.
+#
+# With KillMode=process only the main process receives SIGTERM. `uv` forwards it
+# to the listener, which shuts down gracefully, while the agent survives and the
+# next start adopts it from the target record. Verified with a real systemd unit:
+# control-group killed a setsid child on restart, process let it survive.
+#
+# The agent is therefore asked to leave only by an explicit intent: SIGINT from a
+# human, or the marker written by scripts/stop.sh before `systemctl stop`. A
+# restart keeps the session the operator is talking to. Even an explicit stop
+# only asks: an agent that is mid-task refuses and is left running, so a
+# failover stand-down can never destroy work in progress.
+KillMode=process
+TimeoutStopSec=30
+Restart=always
+RestartSec=5
+
+# The listener writes only inside its own state directory and the agent task
+# directory, so the rest of the filesystem stays read-only to it.
+NoNewPrivileges=yes
+# PrivateTmp is deliberately off. With it on, every service restart creates a new
+# private /tmp and orphans the previous one, leaving a dangling bind mount whose
+# backing directory is gone. /tmp then still resolves and stat succeeds, but every
+# create returns ENOENT, so agent tasks cannot stage their temporary files and fail
+# with "No such file or directory: /tmp/topsailai.<pid>.<n>". Using the host /tmp
+# directly keeps temporary files working across restarts.
+PrivateTmp=no
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=topsailai-weixin
+
+[Install]
+WantedBy=multi-user.target

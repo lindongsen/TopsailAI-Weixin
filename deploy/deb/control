@@ -1,0 +1,18 @@
+Source: topsailai-weixin
+Section: net
+Priority: optional
+Maintainer: DawsonLin <lin_dongsen@126.com>
+Package: topsailai-weixin
+Version: __VERSION__
+Architecture: __ARCH__
+Depends: python3, systemd, bash
+Recommends: uv
+Description: WeChat iLink bot bridge for TopsailAI agents
+ Runs a resident listener that long-polls the WeChat iLink Bot API and
+ delivers each accepted message to a TopsailAI agent through the public
+ topsailai CLI. The agent's answer is returned to the same conversation.
+ .
+ The package installs the listener, the reply and input-notice hooks, the
+ systemd unit template, the operator scripts and the configuration template
+ under __INSTALL_DIR__. It deliberately contains no credentials: the bot
+ token is created by a QR login on the target host and never shipped.
