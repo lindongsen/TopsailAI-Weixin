@@ -46,7 +46,7 @@ def send(to: str, text: str) -> str:
 
     Args:
         to (str): The WeChat user id, for example
-            "o9cq800kum_4g8Py8Qw5G0a@im.wechat". Call weixin_tool-recent to find it.
+            "user-id@im.wechat". Call weixin_tool-recent to find it.
         text (str): The message text. Text longer than 2000 characters is split
             into several messages by the bridge.
 
@@ -169,7 +169,7 @@ TOOLS_INFO = {
                         "type": "string",
                         "description": (
                             "WeChat user id, for example "
-                            "o9cq800kum_4g8Py8Qw5G0a@im.wechat. Obtain it from "
+                            "user-id@im.wechat. Obtain it from "
                             "weixin_tool-recent."
                         ),
                     },

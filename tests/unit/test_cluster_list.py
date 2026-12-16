@@ -94,10 +94,10 @@ def test_a_missing_message_count_is_omitted():
 
 
 def test_a_long_workspace_is_shortened():
-    row = _session(provider_project_workspace="/opt/git/ai/user/work/project")
+    row = _session(provider_project_workspace="/srv/agents/project")
     text = cluster_list.render_session_list([row], 0)
-    assert ".../work/project" in text
-    assert "/opt/git/ai/user/work/project" not in text
+    assert ".../agents/project" in text
+    assert "/srv/agents/project" not in text
 
 
 def test_a_stale_row_is_marked():

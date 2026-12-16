@@ -14,7 +14,7 @@
 
 [Unit]
 Description=TopsailAI WeChat bridge (iLink bot to a topsailai agent)
-Documentation=file:/work/topsailai-weixin/README.md
+Documentation=file:/opt/topsailai-weixin/README.md
 After=network-online.target
 Wants=network-online.target
 

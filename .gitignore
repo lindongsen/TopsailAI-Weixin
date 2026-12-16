@@ -20,5 +20,5 @@ __pycache__/
 !uv.lock
 
 # The agent workspace is runtime data, not source. The service's configured
-# workspace is /opt/git/ai/lindongsen/work/workspace, outside this project.
+# workspace is the agent workspace folder, which lives outside this project.
 workspace/

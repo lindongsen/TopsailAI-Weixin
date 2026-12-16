@@ -45,7 +45,7 @@ from rotating_log import RotatingLog
 from weixin_listener import Listener
 
 TOKEN = "bdd-bot-token"
-ACCOUNT_ID = "bdd-bot@im.bot"
+ACCOUNT_ID = "bdd-bot@example.bot"
 BOT_USER_ID = "bdd-bot-user@im.wechat"
 HUMAN = "human@im.wechat"
 STRANGER = "stranger@im.wechat"

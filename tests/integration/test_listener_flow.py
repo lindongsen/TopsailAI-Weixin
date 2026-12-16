@@ -33,7 +33,7 @@ from weixin_adapter import WeixinAdapter
 from weixin_listener import Listener
 
 TOKEN = "test-bot-token"
-ACCOUNT_ID = "bot-account@im.bot"
+ACCOUNT_ID = "bot-account@example.bot"
 BOT_USER_ID = "bot-user@im.wechat"
 HUMAN_USER_ID = "human-user@im.wechat"
 

@@ -1,8 +1,8 @@
 ---
 maintainer: AI
-workspace: /work/topsailai-weixin
-ProjectFolder: /work/topsailai-weixin
-ProjectRootFolder: /work/topsailai-weixin
+workspace: .
+ProjectFolder: .
+ProjectRootFolder: .
 ProjectCode: TOPSAILAI_WEIXIN
 programming_language: python
 ---
@@ -90,9 +90,9 @@ the project folder. Three paths are involved:
 
 | Path | Role |
 |---|---|
-| `/work/topsailai-weixin/workspace` | Agent working directory; holds the agent's own `.topsailai/settings.yaml` |
-| `/work/topsailai-weixin` | Project folder; holds `listener/`, `hooks/`, `config/`, `deploy/` |
-| `/work` | Repository root; a symlink to the shared git repository |
+| `<project>/workspace` | Agent working directory; holds the agent's own `.topsailai/settings.yaml` |
+| `<project>` | Project folder; holds `listener/`, `hooks/`, `config/`, `deploy/` |
+| repository root | The git root that contains the project folder |
 
 The listener runs in the project folder, so its relative paths resolve there. The
 agent runs in the workspace folder, so it cannot reach this project's source tree.

@@ -96,10 +96,12 @@ PAYLOAD_DOCS := \
 	docs/Contract.md \
 	docs/Deployment.md \
 	docs/Environment_Variables.md \
-	docs/PRD.md
+	docs/PRD.md \
+	docs/DEVELOPMENT.md
 
 PAYLOAD_DATA := \
 	README.md \
+	README.zh-TW.md \
 	pyproject.toml \
 	uv.lock \
 	config/weixin.env \
@@ -130,7 +132,7 @@ help:
 	@echo "  deb             development build: $(PACKAGE)_$(DEV_VERSION)_$(ARCH).deb"
 	@echo "  verify-package  list the package contents and prove no secret ships"
 	@echo "  deploy          copy the .deb to DEPLOY_HOST and install it"
-	@echo "  release         release build: $(PACKAGE)_$(BASE_VERSION)-$(REVISION)_$(ARCH).deb (no tag: /work is a mixed repository)"
+	@echo "  release         release build: $(PACKAGE)_$(BASE_VERSION)-$(REVISION)_$(ARCH).deb, annotated tag v$(BASE_VERSION), pushed and verified"
 	@echo "  sync-check      warn when pyproject.toml version diverges from VERSION"
 	@echo "  clean           remove dist, staging and verify trees"
 
@@ -267,10 +269,24 @@ sync-check:
 	fi; \
 	echo "[sync-check] ok: pyproject.toml and VERSION agree on $(BASE_VERSION)"
 
-# Release: build the deb with the release version. Refuses on a dirty tree
-# or uncommitted VERSION. No git tag is created: /work is a mixed repository
-# and tagging one project inside it is forbidden (human rule, 2026-12-14).
-# REVISION defaults to 1; pass REVISION=2 only for repackaging.
+# Release: build the deb with the release version, then tag and push it.
+#
+# The repository is the release unit, so VERSION and this Makefile both live at
+# the repository root and the tag is `v<VERSION>` on the commit that holds that
+# value. A tag is never moved, so an existing tag refuses the release and names
+# the revision remedy instead.
+#
+# A release needs two conditions and this target can enforce only the first:
+#   1. VERSION holds the intended 0.x.y and that value is committed.
+#   2. A human explicitly approved this release.
+# The target proves that someone ran it, never who.
+#
+# REVISION defaults to 1; pass REVISION=2 only to repackage an already-released
+# upstream version, which takes no second tag.
+#
+# An archive step is deliberately absent: the version and build contracts do not
+# require one, and this project has no archive root of its own. Adding one would
+# invent a destination that no document defines.
 release:
 	@echo "[release] checking preconditions"
 	@if [ -n "$$(git status --porcelain -- .)" ]; then \
@@ -278,16 +294,23 @@ release:
 		git status --porcelain -- . >&2; \
 		exit 1; \
 	fi
-	@if ! git show HEAD:topsailai-weixin/VERSION >/dev/null 2>&1; then \
-		echo "[release] FAIL: VERSION is not committed" >&2; \
+	@if ! git show HEAD:VERSION >/dev/null 2>&1; then \
+		echo "[release] FAIL: VERSION is not committed at the repository root" >&2; \
 		exit 1; \
 	fi
-	@committed_version="$$(git show HEAD:topsailai-weixin/VERSION 2>/dev/null)"; \
+	@committed_version="$$(git show HEAD:VERSION 2>/dev/null)"; \
 	if [ "$$committed_version" != "$(BASE_VERSION)" ]; then \
 		echo "[release] FAIL: committed VERSION ($$committed_version) != VERSION file ($(BASE_VERSION))" >&2; \
 		exit 1; \
 	fi
-	@echo "[release] releasing $(PACKAGE) $(BASE_VERSION)-$(REVISION)"
+	@release_tag="v$(BASE_VERSION)"; \
+	if [ -n "$$(git tag --list "$$release_tag")"; then \
+		next_revision=$(( $(REVISION) + 1 )); \
+		echo "[release] FAIL: tag $$release_tag already exists; a tag is never moved." >&2; \
+		echo "[release] to repackage the released version $(BASE_VERSION), run: make release REVISION=$$next_revision" >&2; \
+		exit 1; \
+	fi
+	@echo "[release] releasing $(PACKAGE) $(BASE_VERSION)-$(REVISION), tag v$(BASE_VERSION)"
 	@$(MAKE) --no-print-directory clean
 	@$(MAKE) --no-print-directory package PKG_VERSION="$(BASE_VERSION)-$(REVISION)"
 	@mkdir -p "$(DIST_DIR)"
@@ -295,4 +318,22 @@ release:
 	echo "[release] building $$release_deb"; \
 	dpkg-deb --build --root-owner-group "$(STAGE_ROOT)" "$$release_deb"; \
 	echo "[release] built $$(du -h "$$release_deb" | cut -f1) $$release_deb"
-	@echo "[release] done: $(PACKAGE) $(BASE_VERSION)-$(REVISION) (no tag: /work is a mixed repository)"
+	@release_deb="$(DIST_DIR)/$(PACKAGE)_$(BASE_VERSION)-$(REVISION)_$(ARCH).deb"; \
+	pkg_version="$$(dpkg-deb -f "$$release_deb" Version)"; \
+	if [ "$$pkg_version" != "$(BASE_VERSION)-$(REVISION)" ]; then \
+		echo "[release] FAIL: package reports $$pkg_version, expected $(BASE_VERSION)-$(REVISION)" >&2; \
+		exit 1; \
+	fi; \
+	echo "[release] verified: package version $$pkg_version"
+	@release_tag="v$(BASE_VERSION)"; \
+	commit="$$(git rev-parse HEAD)"; \
+	git tag -a "$$release_tag" -m "release $(BASE_VERSION)" "$$commit"; \
+	echo "[release] created annotated tag $$release_tag on $$commit"
+	@git push origin "v$(BASE_VERSION)"
+	@remote_tag="$$(git ls-remote --tags origin "refs/tags/v$(BASE_VERSION)" | awk '{print $$1}')"; \
+	if [ -z "$$remote_tag" ]; then \
+		echo "[release] FAIL: tag v$(BASE_VERSION) is not on the remote after pushing" >&2; \
+		exit 1; \
+	fi; \
+	echo "[release] verified: v$(BASE_VERSION) is on origin at $$remote_tag"
+	@echo "[release] done: $(PACKAGE) $(BASE_VERSION)-$(REVISION), tag v$(BASE_VERSION) pushed"

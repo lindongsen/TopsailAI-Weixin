@@ -1,0 +1,186 @@
+---
+maintainer: AI
+author: DawsonLin
+workspace: .
+ProjectFolder: .
+ProjectRootFolder: .
+ProjectCode: topsailai-weixin
+programming_language: python
+---
+
+# Development
+
+Setup, build, test, and the design decisions behind the bridge. Deployment on a
+host is documented in `Deployment.md`; the boundary map is in `Contract.md`.
+
+## Requirements
+
+- Python 3.11 or newer, managed with `uv`.
+- A WeChat account that can be logged in by QR scan.
+- An agent cluster endpoint reachable from this machine, for the slash commands
+  that talk to a running agent.
+
+## Setup
+
+Install the dependencies into a local virtual environment:
+
+```bash
+uv sync
+```
+
+Create the operator configuration from the template and fill in the values:
+
+```bash
+cp config/weixin.env.example config/weixin.env
+```
+
+The template documents every variable. The authoritative reference for the
+variables themselves is `Environment_Variables.md`.
+
+## Build and test
+
+The `Makefile` is the single entry point. Run `make help` for the full list.
+
+| Target | What it does |
+| --- | --- |
+| `make build` | Resolves the dependency lock without installing the project. |
+| `make test` | Runs the unit, integration, and BDD suites. |
+| `make package` | Assembles the release payload under `dist/`. |
+| `make deb` | Builds the Debian package from the payload. |
+| `make verify-package` | Installs the package into a throwaway root and checks the layout. |
+| `make sync-check` | Confirms `VERSION` and the package version agree. |
+| `make release` | Cuts a release: verifies the version, tags, pushes, and verifies the tag. |
+| `make clean` | Removes build output. |
+
+Run a single suite directly:
+
+```bash
+./scripts/test.sh --ignore=tests/integration
+```
+
+The test script accepts the same arguments as the test runner, so a single file
+or directory can be selected. Tests run without colour by default.
+
+## Layout
+
+```text
+listener/          The long-running bridge process.
+plugin_weixin/     The tool the agent calls to send a message back.
+hooks/             Event hooks the bridge installs into the agent.
+config/            Operator configuration templates.
+deploy/            Service unit and packaging resources.
+scripts/           Start, stop, login, install, and test helpers.
+tests/             Unit, integration, and BDD suites.
+docs/              This documentation.
+```
+
+## Design decisions
+
+### The bridge owns a session, not a conversation
+
+The bridge launches an agent session and keeps a record of it. The record is the
+authority for what is running: the session identifier, the process generation,
+and the workspace. Everything else — liveness, counters, the last observation —
+is read from the listing, never inferred from a local guess.
+
+A failed or malformed observation is reported as unknown, not as absent. A query
+that did not answer is not evidence that no agent is running.
+
+### A restart must not destroy the agent
+
+The agent is the valuable state. `systemctl restart` stops the bridge and starts
+it again, and the next start adopts the live process from the target record,
+including a replacement generation. The service therefore runs with
+`KillMode=process`, not `control-group`: systemd signals only the main process,
+so the agent, which is launched in its own session and process group, survives.
+
+The agent is asked to leave only by an explicit intent — a human SIGINT at a
+terminal, or the marker written by `scripts/stop.sh` before `systemctl stop`.
+Even then it is only asked: a mid-task agent refuses and is left running.
+
+### Stopping is a two-step, identity-checked operation
+
+`scripts/stop.sh` writes a marker, stops the service, and asks the agent to
+leave. The listener asks the agent to leave on its own first and signals it only
+when that is not possible. Both forms of the request carry the process
+generation, which is the only thing that distinguishes the recorded process from
+a later process that reused the same session identifier. A mismatched generation
+is rejected and the live process is left alone.
+
+The graceful form is a preference, never a substitute for confirmation. It is
+refused unless the session lock is idle and the agent is waiting for input, so a
+busy agent is never interrupted mid-turn. A refusal, a delivery failure, a
+failed listing query, or a timeout all fall back to the signal form. A failed
+stop never blocks the rest of shutdown.
+
+### Accidental messages are refused before they cost a turn
+
+A message that is only one character, or one word of a space-delimited language,
+is almost always a mistyped send. It costs a full agent turn and produces an
+answer to a question nobody asked, so the listener refuses it. The rule is
+narrow on purpose: control tokens, confirmation codes, numeric menu choices,
+single emoji, and anything containing digits or punctuation are delivered,
+because several legitimate inputs are short.
+
+A message whose whole content is a bare shell word is refused the same way. The
+list is configuration, and the comparison is exact after trimming and case
+folding, never a substring search, so a real request is never swallowed. A
+message starting with a slash is never matched by this rule, because a command is
+answered by the dispatcher.
+
+An empty blocked-text list falls back to the default list rather than disabling
+the rule, because an unset and a deliberately emptied value are
+indistinguishable and silently disabling a guard is the worse mistake.
+
+### A mistyped command is never read as prose
+
+An unknown command is refused with an explicit message, and a bare slash is
+refused the same way. This is an explicit operator requirement: if a mistyped
+command reached the agent as prose, the agent would answer it as a question and
+the operator would not know the command never ran.
+
+Only a leading slash counts. A message that starts with an absolute path is
+therefore treated as a command and refused as unknown; send it with a leading
+word when the intent is to discuss a path.
+
+### Destructive commands take two messages
+
+`/stop` and `/clean` destroy something, so the first message runs nothing. It
+resolves the exact target, prints it, and mints a short code bound to the
+sender, the action, and the resolved target. The code dies after a configured
+interval, and one code is pending per conversation.
+
+Success is read from the receipt, never from the exit code. A stop against a
+nonexistent target exits zero while the receipt says the action was rejected, so
+the reply names the reason instead of claiming success.
+
+### Status is grouped for a phone screen
+
+`/status` reports the session this bridge launched, taken from its own record,
+and never an arbitrary cluster session. The reply is grouped into sections
+because a chat window is read on a phone and a proportional font does not line
+up padded columns.
+
+A value the source did not report is named `not reported`, never rendered as
+zero, because zero is a real measurement. An old observation is reported as
+stale with its timestamp, so a frozen reading is never mistaken for a live one.
+The listing is the only liveness authority; a second call reads the counters
+that survive the process, and a failure of that call is reported beside the
+counters and never changes the verdict.
+
+### Commands are executed as data, never as a shell
+
+The cluster CLI is invoked with an argv array and no shell, so shell
+metacharacters in a chat message stay literal data. Output is capped below the
+bridge's refusal limit with an explicit truncation marker. A timeout kills the
+whole process group, so a wrapper's real work cannot survive as an orphan.
+
+The allowlist is checked before dispatch. If it ran after, any stranger who
+found the bot could run a destructive command against a live session.
+
+## Related documents
+
+- `Deployment.md` — installing and operating on a host.
+- `Environment_Variables.md` — every configuration variable.
+- `Contract.md` — boundaries, ownership, and invariants.
+- `PRD.md` — requirements and acceptance criteria.

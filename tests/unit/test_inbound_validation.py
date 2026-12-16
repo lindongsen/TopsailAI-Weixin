@@ -463,7 +463,7 @@ def test_emoji_detection_rejects_an_empty_string():
 def test_predicate_accepts_a_token_with_symbols():
     """A URL, a path, or a version number is deliberate even when it is short."""
 
-    assert rejection_reason("/work/x") is None
+    assert rejection_reason("/srv/x") is None
     assert rejection_reason("v1.2") is None
     assert rejection_reason("a+b") is None
 

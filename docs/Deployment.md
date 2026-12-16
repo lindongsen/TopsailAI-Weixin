@@ -1,9 +1,9 @@
 ---
 maintainer: AI
 author: DawsonLin
-workspace: /work/topsailai-weixin
-ProjectFolder: /work/topsailai-weixin
-ProjectRootFolder: /work
+workspace: .
+ProjectFolder: .
+ProjectRootFolder: .
 ProjectCode: TOPSAILAI
 programming_language: python
 ---
@@ -16,7 +16,7 @@ why the bridge is built this way, this document explains what to type.
 
 Paths below are relative to the project folder unless they start with `/`.
 `<project>` stands for the absolute path of the project folder on the target
-host, for example `/work/topsailai-weixin`.
+host, for example `/opt/topsailai-weixin` for a package install.
 
 ## What is deployed
 

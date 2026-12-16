@@ -174,12 +174,12 @@ def test_recent_default_limit(bridge_factory):
 def test_status_reports_fields(bridge_factory):
     """Status must expose the documented summary fields."""
     bridge_factory(
-        {"ok": True, "logged_in": True, "account_id": "bot@im.bot", "last_error": ""}
+        {"ok": True, "logged_in": True, "account_id": "bot@example.bot", "last_error": ""}
     )
     result = json.loads(weixin_tool.status())
     assert result["running"] is True
     assert result["logged_in"] is True
-    assert result["account_id"] == "bot@im.bot"
+    assert result["account_id"] == "bot@example.bot"
     assert result["last_error"] == ""
 
 

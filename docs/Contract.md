@@ -1,9 +1,9 @@
 ---
 maintainer: AI
 author: DawsonLin
-workspace: /work/topsailai-weixin
-ProjectFolder: /work/topsailai-weixin
-ProjectRootFolder: /work
+workspace: .
+ProjectFolder: .
+ProjectRootFolder: .
 ProjectCode: TOPSAILAI
 programming_language: python
 ---
