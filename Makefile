@@ -305,10 +305,16 @@ release:
 	fi
 	@release_tag="v$(BASE_VERSION)"; \
 	if [ -n "$$(git tag --list "$$release_tag")" ]; then \
-		next_revision=$$(( $(REVISION) + 1 )); \
-		echo "[release] FAIL: tag $$release_tag already exists; a tag is never moved." >&2; \
-		echo "[release] to repackage the released version $(BASE_VERSION), run: make release REVISION=$$next_revision" >&2; \
-		exit 1; \
+		tag_commit=$$(git rev-list -n1 "$$release_tag"); \
+		head_commit=$$(git rev-parse HEAD); \
+		if [ "$$tag_commit" = "$$head_commit" ]; then \
+			echo "[release] tag $$release_tag already points at HEAD; nothing to release"; \
+			exit 0; \
+		else \
+			echo "[release] FAIL: tag $$release_tag exists but points at $$tag_commit, not HEAD ($$head_commit)" >&2; \
+			echo "[release] a tag is never moved or duplicated; ship a new version instead." >&2; \
+			exit 1; \
+		fi; \
 	fi
 	@echo "[release] releasing $(PACKAGE) $(BASE_VERSION)-$(REVISION), tag v$(BASE_VERSION)"
 	@$(MAKE) --no-print-directory clean
