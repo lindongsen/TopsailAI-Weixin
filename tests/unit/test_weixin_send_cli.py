@@ -30,6 +30,20 @@ import pytest
 
 PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SCRIPT_PATH = os.path.join(PROJECT_DIR, "workspace", "cli", "weixin_send.py")
+# The sender script is workspace runtime data, not repository source: this
+# repository's .gitignore excludes workspace/ on purpose, so a fresh clone has
+# no script to import. Importing it unconditionally aborts the whole unit suite
+# at collection time with a FileNotFoundError. Skip this module with a clear
+# reason instead; where the runtime layout does provide the script at the
+# expected path, these tests run unchanged.
+if not os.path.isfile(SCRIPT_PATH):
+    pytest.skip(
+        "weixin_send.py is not present at {}; it is workspace runtime data "
+        "outside this repository, so the send-CLI tests cannot run here".format(
+            SCRIPT_PATH
+        ),
+        allow_module_level=True,
+    )
 
 
 def load_sender():
