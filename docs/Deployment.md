@@ -365,6 +365,19 @@ keeps it distinguishable from the agent's own answer.
 Set `TOPSAILAI_WEIXIN_PROGRESS=0` in `config/weixin.env` and restart the service
 to keep the conversation quiet.
 
+### Status Symbols
+
+The leading symbol of a status line must convey the actual status, so the
+operator can read the outcome at a glance on a phone screen.
+
+- Rejected, failed, or error messages use `❌` (big red), not `ℹ️`.
+- Symbol mapping: `❌` for rejection, failure, or error; `✅` for success or
+  completion; `🔄` for in-progress or running; `ℹ️` for informational only.
+- This applies to every WeChat message, including task results, error reports,
+  and status updates.
+
+Human's rule, 2026-12-17: "这种消息前面那个符号应该用大红色的❌".
+
 ### Input notices
 
 When the agent waits for the next message, for a yes/no confirmation, or for a
