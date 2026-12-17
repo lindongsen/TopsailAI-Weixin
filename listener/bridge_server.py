@@ -45,6 +45,12 @@ SendText = Callable[[str, str], Awaitable[None]]
 # this callback; the bridge never reimplements those gates.
 InjectInbound = Callable[[str, str, str], Awaitable[None]]
 
+# Feeds one message into the running agent's injection queue through the
+# standard `runtime btw` CLI path, without ever launching a process. The
+# listener supplies this callback; the bridge never reimplements the target
+# resolution or the launch decision.
+InjectBtw = Callable[[str], Awaitable[bool]]
+
 
 class BridgeServer:
     """Unix-socket server exposing send, recent and status to the tool."""
@@ -55,6 +61,7 @@ class BridgeServer:
         state: ListenerState,
         send_text: SendText,
         inject_inbound: InjectInbound | None = None,
+        inject_btw: InjectBtw | None = None,
         operator_user: str = "",
     ) -> None:
         """Store the socket location, shared state and callbacks.
@@ -66,6 +73,10 @@ class BridgeServer:
             inject_inbound (InjectInbound | None): Coroutine that feeds one
                 synthetic inbound message through the listener's own intake.
                 Optional so a test can build a server without a listener.
+            inject_btw (InjectBtw | None): Coroutine that queues one message
+                into the running agent's injection queue through the standard
+                `runtime btw` CLI path, without ever launching a process.
+                Optional so a test can build a server without a listener.
             operator_user (str): The single operator this bridge may address
                 when no WeChat conversation is waiting. Empty disables the
                 fallback, so a bridge with no configured operator keeps the
@@ -75,6 +86,7 @@ class BridgeServer:
         self._state = state
         self._send_text = send_text
         self._inject_inbound = inject_inbound
+        self._inject_btw = inject_btw
         self._operator_user = operator_user
         self._server: asyncio.AbstractServer | None = None
         # Last delivered answer digest per agent, oldest first. It exists so one
@@ -207,6 +219,8 @@ class BridgeServer:
             return self._action_recent(request)
         if action == "inject_inbound":
             return await self._action_inject_inbound(request)
+        if action == "inject_btw":
+            return await self._action_inject_btw(request)
         if action == "status":
             return self._action_status()
         return {"ok": False, "error": f"unknown action: {action!r}"}
@@ -565,6 +579,58 @@ class BridgeServer:
             return {"ok": False, "error": f"inbound injection failed: {error}"}
 
         return {"ok": True, "injected": True, "user_id": user_id}
+
+    async def _action_inject_btw(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Queue one message into the running agent's injection queue.
+
+        This is the non-launching counterpart of `inject_inbound`. The inbound
+        action feeds the listener's intake, which starts an agent when none is
+        running, because an inbound message must reach the operator's agent even
+        after it has exited. A side injection has the opposite contract: its
+        whole purpose is to feed a process that already exists, so this action
+        refuses when no live process is recorded instead of starting one.
+
+        The message is handed to the listener's callback rather than queued
+        here, so the target resolution, the launch decision and the `runtime
+        btw` invocation stay in the CLI-agent layer that owns them. The bridge
+        only validates the request and reports the outcome.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Whether the message was queued.
+        """
+        if self._inject_btw is None:
+            return {
+                "ok": False,
+                "error": "this listener was started without btw injection",
+            }
+
+        text = request.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"ok": False, "error": "parameter 'text' must be a non-empty string"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {
+                "ok": False,
+                "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        try:
+            queued = await self._inject_btw(text)
+        except Exception as error:
+            self._state.set_error(
+                f"btw injection failed: {type(error).__name__}: {error}"
+            )
+            return {"ok": False, "error": f"btw injection failed: {error}"}
+
+        if not queued:
+            return {
+                "ok": True,
+                "injected": False,
+                "reason": "no live agent process to inject into",
+            }
+        return {"ok": True, "injected": True}
 
     def _action_recent(self, request: dict[str, Any]) -> dict[str, Any]:
         """Return the newest inbound messages.

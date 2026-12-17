@@ -1482,3 +1482,107 @@ def test_a_busy_agent_that_was_not_just_launched_is_injected_immediately(tmp_pat
     assert cli.calls[-1][0][1:3] == ["runtime", "btw"]
     assert sum(call[0][1:3] == ["workspace", "list"] for call in cli.calls) == 1
     assert not any("reached its input pipe" in line for line in agent._log.lines)
+def test_deliver_btw_uses_btw_for_a_live_agent(tmp_path):
+    """A live agent must be fed through the standard injection path."""
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt(
+            {"items": [_session_row("wa-abc", 42, status="running")]}
+        ),
+    )
+    cli.on(
+        "runtime btw",
+        lambda argv, kwargs: Receipt({"ok": True, "delivery_state": "injection_queued"}),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello agent")) is True
+    argv, kwargs = cli.calls[-1]
+    assert argv == [
+        "topsailai",
+        "runtime",
+        "btw",
+        "-s",
+        "wa-abc",
+        "-p",
+        "42",
+        "--stdin",
+        "--json",
+    ]
+    assert kwargs["input"] == "hello agent"
+
+
+def test_deliver_btw_never_launches_an_agent(tmp_path):
+    """The hard constraint: a side injection must never start a process.
+
+    `deliver` calls `_ensure_target`, which launches an agent when the listing
+    proves none is running. `deliver_btw` must refuse instead, because its whole
+    purpose is to feed a process that already exists. This test proves the
+    refusal by asserting that no `workspace agent` call was recorded.
+    """
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt({"items": []}),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello agent")) is False
+    assert not any(call[0][1:3] == ["workspace", "agent"] for call in cli.calls)
+    assert any("no running process" in line for line in agent._log.lines)
+
+
+def test_deliver_btw_refuses_when_no_target_is_recorded(tmp_path):
+    """Without a recorded target there is nothing to inject into, and no launch."""
+    cli = FakeCli()
+    agent = _agent(tmp_path, cli)
+
+    assert asyncio.run(agent.deliver_btw("hello agent")) is False
+    assert cli.calls == []
+    assert any("no recorded agent target" in line for line in agent._log.lines)
+
+
+def test_deliver_btw_reports_failure_for_another_delivery_state(tmp_path):
+    """A receipt that is not injection_queued is a failure, not a success."""
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt(
+            {"items": [_session_row("wa-abc", 42, status="running")]}
+        ),
+    )
+    cli.on(
+        "runtime btw",
+        lambda argv, kwargs: Receipt({"ok": True, "delivery_state": "pipe_written"}),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello agent")) is False
+    assert any("unexpected injection state" in line for line in agent._log.lines)
+
+
+def test_deliver_btw_adopts_a_replacement_process(tmp_path):
+    """A replacement process for the latest session must be adopted, not refused."""
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt(
+            {"items": [_session_row("wa-abc", 99, status="running")]}
+        ),
+    )
+    cli.on(
+        "runtime btw",
+        lambda argv, kwargs: Receipt({"ok": True, "delivery_state": "injection_queued"}),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello agent")) is True
+    assert agent._target == AgentTarget("wa-abc", 99, 99007)
+    argv, kwargs = cli.calls[-1]
+    assert argv[6] == "99"
+    assert kwargs["input"] == "hello agent"

@@ -1573,3 +1573,166 @@ def test_reply_agent_does_not_record_a_failed_delivery_as_sent(tmp_path):
     reply = _run(retry())
     assert reply["sent"] is True
     assert succeeding.calls == [("user-a", "the answer")]
+class BtwRecorder:
+    """Capture the btw messages the bridge asks to inject."""
+
+    def __init__(self, result: bool = True, fail: bool = False) -> None:
+        self.calls = []
+        self._result = result
+        self._fail = fail
+
+    async def __call__(self, text: str) -> bool:
+        self.calls.append(text)
+        if self._fail:
+            raise RuntimeError("injection closed")
+        return self._result
+
+
+def test_inject_btw_forwards_to_the_listener_callback(tmp_path):
+    """The bridge must hand the message to the listener, not queue it itself."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "pipeline 123 failed in CI/"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["pipeline 123 failed in CI/"]
+
+
+def test_inject_btw_refuses_an_empty_text(tmp_path):
+    """An empty message would cost a full agent turn for nothing."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": " "},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "text" in reply["error"]
+    assert btw.calls == []
+
+
+def test_inject_btw_refuses_oversized_text(tmp_path):
+    """The documented limit applies to injected text as well as sent text."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "x" * (bridge_server.MAX_TEXT_CHARS + 1),
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "longer than" in reply["error"]
+    assert btw.calls == []
+
+
+def test_inject_btw_reports_a_listener_failure(tmp_path):
+    """A failing callback must be reported, not silently swallowed."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder(fail=True)
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "pipeline 123 failed"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "btw injection failed" in reply["error"]
+    assert "injection closed" in shared.snapshot()["last_error"]
+
+
+def test_inject_btw_is_refused_without_a_listener(tmp_path):
+    """A server built without a callback must say so instead of pretending."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    server = bridge_server.BridgeServer(socket_path, shared, Recorder())
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "pipeline 123 failed"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "without btw injection" in reply["error"]
+
+
+def test_inject_btw_reports_a_refusal_when_no_agent_is_live(tmp_path):
+    """A refusal is a valid outcome, not a failure: the agent simply is not running."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder(result=False)
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "pipeline 123 failed"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is False
+    assert "no live agent" in reply["reason"]
+    assert btw.calls == ["pipeline 123 failed"]

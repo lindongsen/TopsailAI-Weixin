@@ -142,6 +142,7 @@ class Listener:
             state=self._state,
             send_text=self._send_text,
             inject_inbound=self._inject_inbound,
+            inject_btw=self._inject_btw,
             operator_user=config.operator_user,
         )
         self._stopped = asyncio.Event()
@@ -502,6 +503,30 @@ class Listener:
         )
         self._log.write(f"injecting synthetic inbound message from {user_id}")
         await self._handle_inbound(message)
+
+    async def _inject_btw(self, text: str) -> bool:
+        """Queue one message into the running agent's injection queue.
+
+        This is the non-launching counterpart of `_inject_inbound`. The inbound
+        path feeds the listener's intake, which starts an agent when none is
+        running, because an inbound message must reach the operator's agent even
+        after it has exited. A side injection has the opposite contract: its
+        whole purpose is to feed a process that already exists, so this method
+        delegates to the CLI agent's non-launching delivery and reports a
+        refusal when no live process is recorded.
+
+        The target resolution, the launch decision and the `runtime btw`
+        invocation all stay in the CLI-agent layer that owns them. This method
+        only adapts the bridge callback signature to the agent method.
+
+        Args:
+            text (str): The message text to inject.
+
+        Returns:
+            bool: True only when the CLI confirms the message was queued.
+        """
+        self._log.write("injecting btw message into the running agent")
+        return await self._supervisor.deliver_btw(text)
 
     async def _handle_inbound(self, message: InboundMessage) -> None:
         """Filter, record and enqueue one inbound message.

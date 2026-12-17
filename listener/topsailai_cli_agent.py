@@ -815,6 +815,61 @@ class TopsailAICliAgent:
             return await self._deliver_by_injection(state.target, text)
         return await self._deliver_by_pipe(state.target, text)
 
+    async def deliver_btw(self, text: str) -> bool:
+        """Queue one message for the live agent through `runtime btw`, never launching.
+
+        This is the non-launching counterpart of `deliver`. It exists so a local
+        producer can reach a running agent through the standard injection path
+        without the bridge ever starting a process. `deliver` calls
+        `_ensure_target`, which launches an agent when the listing proves none
+        is running; that is correct for an inbound message, which must reach the
+        operator's agent even when it has exited, but it is wrong for a side
+        injection, whose whole purpose is to feed a process that already exists.
+
+        The latest recorded session stays the exclusive lifecycle authority, so
+        the target is resolved through the same public listing `deliver` uses.
+        An absent or uncertain observation is reported as a refusal, never as a
+        launch, because starting a process here would create a second, weaker
+        path into the agent lifecycle that the bridge must not own.
+
+        Args:
+            text (str): The message text to inject.
+
+        Returns:
+            bool: True only when the CLI confirms the message was queued.
+        """
+        if self._target is None:
+            self._log.write(
+                "btw injection refused: no recorded agent target; "
+                "the bridge never launches an agent for injection"
+            )
+            return False
+        observation = await self._observe_session(self._target.session_id)
+        if observation.state is None:
+            if observation.is_uncertain:
+                self._log.write(
+                    f"btw injection refused: process state uncertain for "
+                    f"{self._target.session_id}: {observation.detail}"
+                )
+            else:
+                self._log.write(
+                    f"btw injection refused: no running process for "
+                    f"{self._target.session_id}"
+                )
+            return False
+        state = observation.state
+        if state.target != self._target:
+            self._log.write(
+                f"adopting replacement process for latest session "
+                f"{self._target.session_id}: {state.target.pid}"
+            )
+            self._target = state.target
+            try:
+                self._save_target(state.target)
+            except OSError as error:
+                self._log.write(f"could not save replacement target: {error}")
+        return await self._deliver_by_injection(state.target, text)
+
     async def _await_pipe_ready(self, state: AgentState) -> AgentState | None:
         """Wait for a freshly launched agent to reach its input reader.
 
