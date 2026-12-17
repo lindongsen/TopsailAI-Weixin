@@ -48,8 +48,10 @@ InjectInbound = Callable[[str, str, str], Awaitable[None]]
 # Feeds one message into the running agent's injection queue through the
 # standard `runtime btw` CLI path, without ever launching a process. The
 # listener supplies this callback; the bridge never reimplements the target
-# resolution or the launch decision.
-InjectBtw = Callable[[str], Awaitable[bool]]
+# resolution or the launch decision. The optional second argument is the
+# sender's session id, used by the CLI-agent layer to reject a self-to-self
+# injection (sender == target) without relying on a manual exclude list.
+InjectBtw = Callable[[str, "str | None"], Awaitable[bool]]
 
 
 class BridgeServer:
@@ -641,8 +643,13 @@ class BridgeServer:
                 "error": f"session {session_id} is excluded from btw injection",
             }
 
+        # Pass the sender's session_id to the CLI-agent layer so it can
+        # compare sender vs target and reject a self-to-self injection
+        # automatically, without relying on the manual exclude list above.
+        sender_session_id = session_id if isinstance(session_id, str) and session_id else None
+
         try:
-            queued = await self._inject_btw(text)
+            queued = await self._inject_btw(text, sender_session_id)
         except Exception as error:
             self._state.set_error(
                 f"btw injection failed: {type(error).__name__}: {error}"

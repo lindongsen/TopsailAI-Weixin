@@ -505,7 +505,7 @@ class Listener:
         self._log.write(f"injecting synthetic inbound message from {user_id}")
         await self._handle_inbound(message)
 
-    async def _inject_btw(self, text: str) -> bool:
+    async def _inject_btw(self, text: str, sender_session_id: str | None = None) -> bool:
         """Queue one message into the running agent's injection queue.
 
         This is the non-launching counterpart of `_inject_inbound`. The inbound
@@ -522,12 +522,16 @@ class Listener:
 
         Args:
             text (str): The message text to inject.
+            sender_session_id (str | None): The session id of the agent that
+                produced this injection request. Passed to the CLI-agent layer
+                so it can compare sender vs target and reject a self-to-self
+                injection automatically.
 
         Returns:
             bool: True only when the CLI confirms the message was queued.
         """
         self._log.write("injecting btw message into the running agent")
-        return await self._supervisor.deliver_btw(text)
+        return await self._supervisor.deliver_btw(text, sender_session_id)
 
     async def _handle_inbound(self, message: InboundMessage) -> None:
         """Filter, record and enqueue one inbound message.

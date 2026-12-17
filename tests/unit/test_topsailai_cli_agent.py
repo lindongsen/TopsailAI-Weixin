@@ -1586,3 +1586,62 @@ def test_deliver_btw_adopts_a_replacement_process(tmp_path):
     argv, kwargs = cli.calls[-1]
     assert argv[6] == "99"
     assert kwargs["input"] == "hello agent"
+
+
+def test_deliver_btw_rejects_self_to_self_loop(tmp_path):
+    """When the sender is the target, the injection is refused automatically.
+
+    This is the core filter that does not require a manual exclude list:
+    the bridge forwards the sender's session_id, and the CLI-agent layer
+    compares it against the target and rejects when they match.
+    """
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt(
+            {"items": [_session_row("wa-abc", 42, status="running")]}
+        ),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello", "wa-abc")) is False
+    assert any("self-to-self" in line for line in agent._log.lines)
+
+
+def test_deliver_btw_allows_different_sender(tmp_path):
+    """When the sender differs from the target, the injection proceeds."""
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt(
+            {"items": [_session_row("wa-abc", 42, status="running")]}
+        ),
+    )
+    cli.on(
+        "runtime btw",
+        lambda argv, kwargs: Receipt({"ok": True, "delivery_state": "injection_queued"}),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello", "wa-other")) is True
+
+
+def test_deliver_btw_allows_none_sender(tmp_path):
+    """When no sender session_id is provided, the injection proceeds (backward compat)."""
+    cli = FakeCli()
+    cli.on(
+        "workspace list",
+        lambda argv, kwargs: Receipt(
+            {"items": [_session_row("wa-abc", 42, status="running")]}
+        ),
+    )
+    cli.on(
+        "runtime btw",
+        lambda argv, kwargs: Receipt({"ok": True, "delivery_state": "injection_queued"}),
+    )
+    agent = _agent(tmp_path, cli)
+    agent._target = AgentTarget("wa-abc", 42, 42007)
+
+    assert asyncio.run(agent.deliver_btw("hello")) is True

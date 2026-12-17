@@ -815,7 +815,7 @@ class TopsailAICliAgent:
             return await self._deliver_by_injection(state.target, text)
         return await self._deliver_by_pipe(state.target, text)
 
-    async def deliver_btw(self, text: str) -> bool:
+    async def deliver_btw(self, text: str, sender_session_id: str | None = None) -> bool:
         """Queue one message for the live agent through `runtime btw`, never launching.
 
         This is the non-launching counterpart of `deliver`. It exists so a local
@@ -832,8 +832,17 @@ class TopsailAICliAgent:
         launch, because starting a process here would create a second, weaker
         path into the agent lifecycle that the bridge must not own.
 
+        When `sender_session_id` is provided and matches the target's session
+        id, the injection is rejected as a self-to-self loop: the sender is
+        trying to inject into its own session, which would create an infinite
+        notification loop. This is the automatic filter that does not require
+        a manual exclude list.
+
         Args:
             text (str): The message text to inject.
+            sender_session_id (str | None): The session id of the agent that
+                produced this injection request. When it matches the target's
+                session id, the injection is rejected as a self-to-self loop.
 
         Returns:
             bool: True only when the CLI confirms the message was queued.
@@ -868,6 +877,15 @@ class TopsailAICliAgent:
                 self._save_target(state.target)
             except OSError as error:
                 self._log.write(f"could not save replacement target: {error}")
+
+        # Automatic self-to-self filter: reject when the sender is the target.
+        if sender_session_id and sender_session_id == state.target.session_id:
+            self._log.write(
+                f"btw injection refused: self-to-self loop detected "
+                f"(sender == target == {state.target.session_id})"
+            )
+            return False
+
         return await self._deliver_by_injection(state.target, text)
 
     async def _await_pipe_ready(self, state: AgentState) -> AgentState | None:

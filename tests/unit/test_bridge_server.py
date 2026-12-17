@@ -1578,11 +1578,13 @@ class BtwRecorder:
 
     def __init__(self, result: bool = True, fail: bool = False) -> None:
         self.calls = []
+        self.sender_ids = []
         self._result = result
         self._fail = fail
 
-    async def __call__(self, text: str) -> bool:
+    async def __call__(self, text: str, sender_session_id: str | None = None) -> bool:
         self.calls.append(text)
+        self.sender_ids.append(sender_session_id)
         if self._fail:
             raise RuntimeError("injection closed")
         return self._result
@@ -1611,6 +1613,64 @@ def test_inject_btw_forwards_to_the_listener_callback(tmp_path):
     assert reply["ok"] is True
     assert reply["injected"] is True
     assert btw.calls == ["pipeline 123 failed in CI/"]
+
+
+def test_inject_btw_forwards_session_id_to_callback(tmp_path):
+    """The bridge must forward the sender's session_id to the callback.
+
+    The CLI-agent layer uses this to reject a self-to-self injection
+    automatically, without relying on the manual exclude list.
+    """
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "status update",
+                    "session_id": "wa-producer",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["status update"]
+    assert btw.sender_ids == ["wa-producer"]
+
+
+def test_inject_btw_forwards_none_when_no_session_id(tmp_path):
+    """When the request carries no session_id, the callback gets None."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path, shared, Recorder(), inject_btw=btw
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "no sender info"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert btw.sender_ids == [None]
 
 
 def test_inject_btw_refuses_an_empty_text(tmp_path):
