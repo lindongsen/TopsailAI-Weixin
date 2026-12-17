@@ -144,6 +144,7 @@ class Listener:
             inject_inbound=self._inject_inbound,
             inject_btw=self._inject_btw,
             operator_user=config.operator_user,
+            exclude_session_ids=config.bridge_exclude_session_ids,
         )
         self._stopped = asyncio.Event()
         # Set only when the exit is an explicit stop. A restart leaves it False

@@ -63,6 +63,7 @@ class BridgeServer:
         inject_inbound: InjectInbound | None = None,
         inject_btw: InjectBtw | None = None,
         operator_user: str = "",
+        exclude_session_ids: tuple[str, ...] = (),
     ) -> None:
         """Store the socket location, shared state and callbacks.
 
@@ -81,6 +82,11 @@ class BridgeServer:
                 when no WeChat conversation is waiting. Empty disables the
                 fallback, so a bridge with no configured operator keeps the
                 original refuse-when-nothing-is-pending behaviour.
+            exclude_session_ids (tuple[str, ...]): Session ids that must never
+                receive an injected btw message. The bridge refuses such a
+                request instead of delivering it, so a producer that loops
+                back into its own session is stopped at the bridge instead of
+                relying on the producer's own guard.
         """
         self._socket_path = socket_path
         self._state = state
@@ -88,6 +94,7 @@ class BridgeServer:
         self._inject_inbound = inject_inbound
         self._inject_btw = inject_btw
         self._operator_user = operator_user
+        self._exclude_session_ids = frozenset(exclude_session_ids)
         self._server: asyncio.AbstractServer | None = None
         # Last delivered answer digest per agent, oldest first. It exists so one
         # agent cannot deliver the identical answer twice; it is not a rate
@@ -590,6 +597,13 @@ class BridgeServer:
         whole purpose is to feed a process that already exists, so this action
         refuses when no live process is recorded instead of starting one.
 
+        The request may carry a `session_id` field identifying the producer's
+        own session. When it matches an excluded session id, the bridge refuses
+        the injection instead of delivering it, so a producer that loops back
+        into its own session is stopped at the bridge instead of relying on the
+        producer's own guard. A request without `session_id` is never filtered
+        by this rule, keeping the action backward compatible.
+
         The message is handed to the listener's callback rather than queued
         here, so the target resolution, the launch decision and the `runtime
         btw` invocation stay in the CLI-agent layer that owns them. The bridge
@@ -614,6 +628,17 @@ class BridgeServer:
             return {
                 "ok": False,
                 "error": f"text is longer than {MAX_TEXT_CHARS} characters",
+            }
+
+        session_id = request.get("session_id")
+        if (
+            isinstance(session_id, str)
+            and session_id
+            and session_id in self._exclude_session_ids
+        ):
+            return {
+                "ok": False,
+                "error": f"session {session_id} is excluded from btw injection",
             }
 
         try:

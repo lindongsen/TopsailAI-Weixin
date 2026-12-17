@@ -1736,3 +1736,233 @@ def test_inject_btw_reports_a_refusal_when_no_agent_is_live(tmp_path):
     assert reply["injected"] is False
     assert "no live agent" in reply["reason"]
     assert btw.calls == ["pipeline 123 failed"]
+
+
+def test_inject_btw_refuses_an_excluded_session_id(tmp_path):
+    """A request whose session_id is excluded must be refused, not delivered."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-b5d54f750878",),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "pipeline 123 failed",
+                    "session_id": "wa-b5d54f750878",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "excluded" in reply["error"]
+    assert btw.calls == []
+
+
+def test_inject_btw_delivers_a_non_excluded_session_id(tmp_path):
+    """A request whose session_id is not excluded must be delivered."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-b5d54f750878",),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "pipeline 123 failed",
+                    "session_id": "wa-other-session",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["pipeline 123 failed"]
+
+
+def test_inject_btw_delivers_a_request_without_session_id(tmp_path):
+    """A request without session_id is never filtered, keeping backward compatibility."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-b5d54f750878",),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "pipeline 123 failed"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["pipeline 123 failed"]
+def test_inject_btw_refuses_an_excluded_session(tmp_path):
+    """A producer that loops back into its own session must be stopped here.
+
+    The bridge owns the exclusion list so a producer cannot disable the guard
+    by forgetting its own check. The refusal is reported as a failure of the
+    request, and the listener callback is never invoked.
+    """
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-self", "wa-other"),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "status update",
+                    "session_id": "wa-self",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "excluded" in reply["error"]
+    assert btw.calls == []
+
+
+def test_inject_btw_delivers_for_a_session_not_in_the_exclusion_list(tmp_path):
+    """The filter must not become a blanket refusal for every producer."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-self",),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "status update",
+                    "session_id": "wa-producer",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["status update"]
+
+
+def test_inject_btw_without_a_session_id_is_never_filtered(tmp_path):
+    """Backward compatibility: a request without session_id keeps working.
+
+    An older producer that does not send the field must still be delivered;
+    the filter only applies when the field is present and matches.
+    """
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-self",),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "inject_btw", "text": "legacy producer"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["legacy producer"]
+
+
+def test_inject_btw_ignores_a_non_string_session_id(tmp_path):
+    """A malformed session_id must not crash the filter or block delivery."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    btw = BtwRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        inject_btw=btw,
+        exclude_session_ids=("wa-self",),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "inject_btw",
+                    "text": "odd producer",
+                    "session_id": 12345,
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["injected"] is True
+    assert btw.calls == ["odd producer"]

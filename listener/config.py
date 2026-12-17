@@ -135,6 +135,9 @@ class ListenerConfig:
     short_message_reply: str = DEFAULT_REJECTION_REPLY
     blocked_texts: tuple[str, ...] = DEFAULT_BLOCKED_TEXTS
     blocked_text_reply: str = DEFAULT_BLOCKED_TEXT_REPLY
+    # Session ids the bridge must refuse for btw injection. Empty means no
+    # filter, so a bridge without configuration keeps the original behaviour.
+    bridge_exclude_session_ids: tuple[str, ...] = ()
 
     @property
     def lock_path(self) -> str:
@@ -303,6 +306,20 @@ def _read_blocked_texts() -> tuple[str, ...]:
     return parsed or DEFAULT_BLOCKED_TEXTS
 
 
+def _read_bridge_exclude_session_ids() -> tuple[str, ...]:
+    """Read the session ids the bridge must refuse for btw injection.
+
+    The value is comma-separated, matching the allowlist convention above. An
+    empty value means no filter, so a bridge without configuration keeps the
+    original behaviour of delivering every request.
+
+    Returns:
+        tuple[str, ...]: The excluded session ids, possibly empty.
+    """
+    raw = os.environ.get("TOPSAILAI_WEIXIN_BRIDGE_EXCLUDE_SESSION_IDS", "")
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
 def load_config() -> ListenerConfig:
     """Build the listener configuration from the environment.
 
@@ -417,6 +434,7 @@ def load_config() -> ListenerConfig:
             os.environ.get("TOPSAILAI_WEIXIN_BLOCKED_TEXT_REPLY", "").strip()
             or DEFAULT_BLOCKED_TEXT_REPLY
         ),
+        bridge_exclude_session_ids=_read_bridge_exclude_session_ids(),
         media_dir=media_dir,
         message_index_path=message_index_path,
         message_index_max=_read_int(

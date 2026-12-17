@@ -232,3 +232,23 @@ def test_operator_user_is_empty_without_an_allowlist(monkeypatch):
     """
     monkeypatch.delenv("TOPSAILAI_WEIXIN_ALLOWED_USERS", raising=False)
     assert config.load_config().operator_user == ""
+
+
+def test_bridge_exclude_session_ids_is_parsed_and_trimmed(monkeypatch):
+    """The bridge filter list follows the allowlist csv convention."""
+    monkeypatch.setenv(
+        "TOPSAILAI_WEIXIN_BRIDGE_EXCLUDE_SESSION_IDS",
+        " wa-self , wa-other ,, ",
+    )
+    assert config.load_config().bridge_exclude_session_ids == (
+        "wa-self",
+        "wa-other",
+    )
+
+
+def test_bridge_exclude_session_ids_defaults_to_empty(monkeypatch):
+    """No configuration means no filter, keeping the original behaviour."""
+    monkeypatch.delenv(
+        "TOPSAILAI_WEIXIN_BRIDGE_EXCLUDE_SESSION_IDS", raising=False
+    )
+    assert config.load_config().bridge_exclude_session_ids == ()
