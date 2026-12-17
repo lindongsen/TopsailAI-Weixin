@@ -10,8 +10,9 @@ this module means a protocol change touches one file instead of the whole
 listener.
 
 The adapter also owns the two protocol rules that are easy to get wrong:
-text must be split at 2000 characters, and every reply must echo the
-context_token of an inbound message from the same conversation.
+text must be split so each chunk stays under the WeChat byte limit, and every
+reply must echo the context_token of an inbound message from the same
+conversation.
 '''
 
 import asyncio
@@ -31,6 +32,7 @@ from weixin_bot.types import MessageItemType, MessageType
 from message_index import MessageIndex
 from weixin_media import MediaStore
 
+MAX_TEXT_BYTES = 4000
 MAX_TEXT_CHARS = 2000
 QUOTE_MAX_CHARS = 500
 QUOTE_TRUNCATION_MARKER = "...[quote truncated]"
@@ -600,19 +602,40 @@ def _to_inbound(
     )
 
 
-def chunk_text(text: str, size: int = MAX_TEXT_CHARS) -> list[str]:
+def chunk_text(text: str, size: int = MAX_TEXT_BYTES) -> list[str]:
     """Split text into protocol-sized chunks without breaking characters.
+
+    The WeChat text limit is measured in UTF-8 bytes, not characters, so a
+    chunk is grown character by character until the next character would push
+    the encoded size over ``size`` bytes. A character is never split, which
+    keeps multibyte text (for example Chinese) intact across chunk boundaries.
 
     Args:
         text (str): The full message text.
-        size (int): Maximum characters per chunk.
+        size (int): Maximum UTF-8 bytes per chunk.
 
     Returns:
         list[str]: The chunks, in order.
     """
-    if len(text) <= size:
+    if not text:
         return [text]
-    return [text[index:index + size] for index in range(0, len(text), size)]
+    if len(text.encode("utf-8")) <= size:
+        return [text]
+
+    chunks: list[str] = []
+    current: list[str] = []
+    current_bytes = 0
+    for char in text:
+        char_bytes = len(char.encode("utf-8"))
+        if current and current_bytes + char_bytes > size:
+            chunks.append("".join(current))
+            current = []
+            current_bytes = 0
+        current.append(char)
+        current_bytes += char_bytes
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
 
 def _report_qr_status(status: str) -> None:

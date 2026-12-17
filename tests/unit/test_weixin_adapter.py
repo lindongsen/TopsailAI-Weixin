@@ -394,14 +394,40 @@ def test_chunk_text_keeps_short_text_whole():
     assert weixin_adapter.chunk_text("short") == ["short"]
 
 
-def test_chunk_text_splits_at_protocol_limit():
+def test_chunk_text_splits_at_byte_limit():
     chunks = weixin_adapter.chunk_text("x" * 4500)
-    assert [len(chunk) for chunk in chunks] == [2000, 2000, 500]
+    assert [len(chunk.encode("utf-8")) for chunk in chunks] == [4000, 500]
     assert "".join(chunks) == "x" * 4500
 
 
-def test_chunk_text_exact_boundary_is_single_chunk():
-    assert len(weixin_adapter.chunk_text("x" * 2000)) == 1
+def test_chunk_text_short_text_is_not_split():
+    assert weixin_adapter.chunk_text("short") == ["short"]
+    assert weixin_adapter.chunk_text("x" * 4000) == ["x" * 4000]
+
+
+def test_chunk_text_long_text_each_chunk_under_byte_limit():
+    text = "hello world " * 1000
+    chunks = weixin_adapter.chunk_text(text)
+    assert len(chunks) > 1
+    assert all(len(chunk.encode("utf-8")) <= weixin_adapter.MAX_TEXT_BYTES for chunk in chunks)
+    assert "".join(chunks) == text
+
+
+def test_chunk_text_multibyte_characters_are_not_broken():
+    text = "中" * 2000
+    chunks = weixin_adapter.chunk_text(text)
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert len(chunk.encode("utf-8")) <= weixin_adapter.MAX_TEXT_BYTES
+        assert chunk == "中" * len(chunk)
+    assert "".join(chunks) == text
+
+
+def test_chunk_text_preserves_chunk_order():
+    text = "abcdefghij" * 500
+    chunks = weixin_adapter.chunk_text(text)
+    assert "".join(chunks) == text
+    assert chunks[0].startswith("abcdefghij")
 
 
 def test_send_text_uses_the_current_official_protocol_contract(tmp_path):
