@@ -20,7 +20,8 @@ from harness import (
 
 scenarios("inbound_delivery.feature")
 
-STATUS_MARKER = "ℹ️ "
+# Any of the four status symbols marks a status message.
+STATUS_MARKERS = ("❌ ", "✅ ", "🔄 ", "ℹ️ ")
 
 
 @given("the bridge is running")
@@ -163,7 +164,7 @@ def status_sent(harness):
     """Assert at least one status message reached WeChat."""
     harness.wait_until(
         lambda: any(
-            text.startswith(STATUS_MARKER) for text in harness.sent_texts()
+            text.startswith(STATUS_MARKERS) for text in harness.sent_texts()
         ),
         "a status message",
     )
@@ -173,11 +174,11 @@ def status_sent(harness):
 def status_marker_present(harness):
     """Assert every status line is marked, so it is distinguishable."""
     statuses = [
-        text for text in harness.sent_texts() if text.startswith(STATUS_MARKER)
+        text for text in harness.sent_texts() if text.startswith(STATUS_MARKERS)
     ]
     assert statuses, "no status message was sent"
     for text in statuses:
-        assert text.startswith(STATUS_MARKER)
+        assert text.startswith(STATUS_MARKERS)
 
 
 @then("no status message is sent")
@@ -185,7 +186,7 @@ def no_status_sent(harness):
     """Assert progress reporting stayed silent."""
     harness.run(_settle())
     assert not [
-        text for text in harness.sent_texts() if text.startswith(STATUS_MARKER)
+        text for text in harness.sent_texts() if text.startswith(STATUS_MARKERS)
     ]
 
 

@@ -485,16 +485,16 @@ def test_inbound_message_is_acknowledged_and_delivery_is_reported(tmp_path):
             # The reporter sends asynchronously, so wait for the queue to drain.
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
-                if _sent_texts(fake, "ℹ️ Message delivered to the agent."):
+                if _sent_texts(fake, "✅ Message delivered to the agent."):
                     break
                 await asyncio.sleep(0.05)
 
             texts = _all_sent_texts(fake)
             assert "ℹ️ Message received." in texts, texts
-            assert "ℹ️ Message delivered to the agent." in texts, texts
+            assert "✅ Message delivered to the agent." in texts, texts
             # The acknowledgement must arrive before the delivery report, so the
             # operator never sees success before the message was even accepted.
-            assert texts.index("ℹ️ Message received.") < texts.index("ℹ️ Message delivered to the agent.")
+            assert texts.index("ℹ️ Message received.") < texts.index("✅ Message delivered to the agent.")
             # Every report goes to the conversation that sent the message.
             for body in fake.sent:
                 assert body["msg"]["to_user_id"] == HUMAN_USER_ID

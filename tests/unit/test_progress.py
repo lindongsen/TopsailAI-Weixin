@@ -8,13 +8,25 @@ The reporter is what makes the listener observable from WeChat: the operator
 sees that a message arrived, that the agent was started, and whether the message
 actually reached the agent. These tests pin the wording, the ordering, the
 bounded queue, and the rule that a failed status message never breaks delivery.
+
+Human's rule, 2026-12-17: the leading symbol must convey the actual status —
+❌ for rejection/failure/error, ✅ for success/completion, 🔄 for in-progress,
+ℹ️ for informational only.
 '''
 
 import asyncio
 
 import pytest
 
-from progress import MAX_PENDING_REPORTS, ProgressReporter, format_stage
+from progress import (
+    ERROR_PREFIX,
+    MAX_PENDING_REPORTS,
+    PROGRESS_PREFIX,
+    STATUS_PREFIX,
+    SUCCESS_PREFIX,
+    ProgressReporter,
+    format_stage,
+)
 
 
 class RecordingLog:
@@ -65,11 +77,11 @@ class RecordingSender:
 def test_format_stage_renders_the_operator_facing_wording():
     """The wording the operator sees in WeChat is pinned here."""
     assert format_stage("received") == "ℹ️ Message received."
-    assert format_stage("delivered") == "ℹ️ Message delivered to the agent."
-    assert format_stage("agent_started", "4242") == "ℹ️ Agent launch submitted for 4242."
+    assert format_stage("delivered") == "✅ Message delivered to the agent."
+    assert format_stage("agent_started", "4242") == "🔄 Agent launch submitted for 4242."
     assert (
         format_stage("deliver_failed", "no_reader: nobody is reading")
-        == "ℹ️ Message delivery failed: no_reader: nobody is reading"
+        == "❌ Message delivery failed: no_reader: nobody is reading"
     )
 
 
@@ -81,7 +93,7 @@ def test_format_stage_uses_a_fallback_for_an_unknown_event():
 
 def test_format_stage_reports_a_missing_detail_explicitly():
     """A template that needs a detail must not render an empty bracket."""
-    assert format_stage("agent_start_failed") == "ℹ️ Agent start failed: unknown reason"
+    assert format_stage("agent_start_failed") == "❌ Agent start failed: unknown reason"
 
 
 def test_status_messages_carry_no_status_label():
@@ -89,8 +101,62 @@ def test_status_messages_carry_no_status_label():
     for event in ("received", "delivered", "agent_started", "agent_start_failed"):
         text = format_stage(event, "4242")
         assert "[Status]" not in text, text
-        assert text.startswith("ℹ️ "), text
-        assert len(text) > len("ℹ️ "), text
+        # Every message must start with one of the four status symbols.
+        assert text.startswith(("❌ ", "✅ ", "🔄 ", "ℹ️ ")), text
+        assert len(text) > 3, text
+
+
+def test_error_events_use_error_symbol():
+    """Rejected/failed/error messages must use ❌, not ℹ️."""
+    error_events = (
+        "rejected",
+        "queue_full",
+        "agent_start_failed",
+        "agent_died",
+        "pipe_timeout",
+        "deliver_failed",
+        "ac_failed",
+        "ac_timeout",
+    )
+    for event in error_events:
+        text = format_stage(event, "detail")
+        assert text.startswith(ERROR_PREFIX), f"{event} should use ❌: {text}"
+
+
+def test_success_events_use_success_symbol():
+    """Success/completion messages must use ✅."""
+    success_events = ("delivered", "pipe_ready", "ac_completed")
+    for event in success_events:
+        text = format_stage(event, "detail")
+        assert text.startswith(SUCCESS_PREFIX), f"{event} should use ✅: {text}"
+
+
+def test_progress_events_use_progress_symbol():
+    """In-progress/running messages must use 🔄."""
+    progress_events = (
+        "queued",
+        "agent_starting",
+        "agent_started",
+        "agent_backoff",
+        "pipe_waiting",
+        "agent_busy",
+        "ac_checking",
+        "ac_submitted",
+        "ac_created",
+        "ac_awaiting_confirmation",
+        "ac_interactive",
+    )
+    for event in progress_events:
+        text = format_stage(event, "detail")
+        assert text.startswith(PROGRESS_PREFIX), f"{event} should use 🔄: {text}"
+
+
+def test_informational_events_use_info_symbol():
+    """Informational-only messages must use ℹ️."""
+    info_events = ("received", "ac_unknown")
+    for event in info_events:
+        text = format_stage(event, "detail")
+        assert text.startswith(STATUS_PREFIX), f"{event} should use ℹ️: {text}"
 
 
 def test_reporter_sends_queued_messages_in_order():
@@ -110,8 +176,8 @@ def test_reporter_sends_queued_messages_in_order():
 
     assert sender.sent == [
         ("user-a", "ℹ️ Message received."),
-        ("user-a", "ℹ️ Starting the agent."),
-        ("user-a", "ℹ️ Message delivered to the agent."),
+        ("user-a", "🔄 Starting the agent."),
+        ("user-a", "✅ Message delivered to the agent."),
     ]
 
 
@@ -122,14 +188,14 @@ def test_reporter_skips_a_repeated_consecutive_message():
 
     async def scenario():
         reporter.start()
-        reporter.notify("user-a", "ℹ️ Agent is busy; the message remains queued.")
-        reporter.notify("user-a", "ℹ️ Agent is busy; the message remains queued.")
+        reporter.notify("user-a", "🔄 Agent is busy; the message remains queued.")
+        reporter.notify("user-a", "🔄 Agent is busy; the message remains queued.")
         await asyncio.sleep(0.2)
         await reporter.stop()
 
     asyncio.run(scenario())
 
-    assert sender.sent == [("user-a", "ℹ️ Agent is busy; the message remains queued.")]
+    assert sender.sent == [("user-a", "🔄 Agent is busy; the message remains queued.")]
 
 
 def test_reporter_keeps_the_queue_bounded():
@@ -148,21 +214,21 @@ def test_reporter_keeps_the_queue_bounded():
 def test_reporter_survives_a_failed_status_message():
     """A failed status message is logged, never raised into the caller."""
     log = RecordingLog()
-    sender = RecordingSender(fail_for={"ℹ️ Message delivered to the agent."})
+    sender = RecordingSender(fail_for={"✅ Message delivered to the agent."})
     reporter = ProgressReporter(sender, log)
 
     async def scenario():
         reporter.start()
         reporter.notify("user-a", "ℹ️ Message received.")
-        reporter.notify("user-a", "ℹ️ Message delivered to the agent.")
-        reporter.notify("user-a", "ℹ️ Agent launch submitted for 1.")
+        reporter.notify("user-a", "✅ Message delivered to the agent.")
+        reporter.notify("user-a", "🔄 Agent launch submitted for 1.")
         await asyncio.sleep(0.2)
         await reporter.stop()
 
     asyncio.run(scenario())
 
     assert ("user-a", "ℹ️ Message received.") in sender.sent
-    assert ("user-a", "ℹ️ Agent launch submitted for 1.") in sender.sent
+    assert ("user-a", "🔄 Agent launch submitted for 1.") in sender.sent
     assert "progress report to user-a failed" in log.joined()
 
 

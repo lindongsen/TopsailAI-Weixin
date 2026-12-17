@@ -47,7 +47,7 @@ call order.
 '''
 
 from confirmations import looks_like_code
-from progress import STATUS_PREFIX
+from progress import ERROR_PREFIX
 from slash_commands import SLASH_PREFIX
 
 # Reasons reported in the log. They are short classifications, never the message
@@ -83,14 +83,14 @@ CONTROL_TOKENS = frozenset(
 )
 
 DEFAULT_REJECTION_REPLY = (
-    f"{STATUS_PREFIX}Message rejected: it was too short to be a real request. "
+    f"{ERROR_PREFIX}Message rejected: it was too short to be a real request. "
     "Please send a complete sentence."
 )
 
 # A blocked text is not short, so the short-message wording would be a lie. The
 # operator gets a reply that names the real reason instead.
 DEFAULT_BLOCKED_TEXT_REPLY = (
-    f"{STATUS_PREFIX}Message rejected: it looks like a command, not a request. "
+    f"{ERROR_PREFIX}Message rejected: it looks like a command, not a request. "
     "Please describe what you want done."
 )
 

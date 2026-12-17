@@ -305,7 +305,7 @@ def test_rejection_reply_defaults_when_unset(monkeypatch):
     resolved = listener_config.load_config()
 
     assert resolved.short_message_reply == DEFAULT_REJECTION_REPLY
-    assert resolved.short_message_reply.startswith("ℹ️ ")
+    assert resolved.short_message_reply.startswith("❌ ")
 
 
 def test_rejection_reply_is_read_from_the_environment(monkeypatch):
@@ -487,7 +487,7 @@ def test_predicate_accepts_a_quoted_envelope():
 def test_default_reply_is_marked_and_english():
     """The reply must be distinguishable from the agent's own answer."""
 
-    assert inbound_validation.DEFAULT_REJECTION_REPLY.startswith("ℹ️ ")
+    assert inbound_validation.DEFAULT_REJECTION_REPLY.startswith("❌ ")
     assert "rejected" in inbound_validation.DEFAULT_REJECTION_REPLY
 
 
@@ -651,7 +651,7 @@ def test_blocked_text_reply_defaults_when_unset(monkeypatch):
     resolved = listener_config.load_config()
 
     assert resolved.blocked_text_reply == DEFAULT_BLOCKED_TEXT_REPLY
-    assert resolved.blocked_text_reply.startswith("ℹ️ ")
+    assert resolved.blocked_text_reply.startswith("❌ ")
 
 
 def test_blocked_text_reply_is_read_from_the_environment(monkeypatch):

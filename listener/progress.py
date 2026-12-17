@@ -22,7 +22,42 @@ from collections import deque
 
 MAX_PENDING_REPORTS = 50
 
+# Leading symbols convey the actual status of each message.
+# Human's rule, 2026-12-17: rejected/failed/error messages use ❌, not ℹ️.
+ERROR_PREFIX = "❌ "
+SUCCESS_PREFIX = "✅ "
+PROGRESS_PREFIX = "🔄 "
 STATUS_PREFIX = "ℹ️ "
+
+# Event name -> leading symbol prefix. Events not listed here default to ℹ️.
+EVENT_SYMBOL = {
+    # Rejection / failure / error
+    "rejected": ERROR_PREFIX,
+    "queue_full": ERROR_PREFIX,
+    "agent_start_failed": ERROR_PREFIX,
+    "agent_died": ERROR_PREFIX,
+    "pipe_timeout": ERROR_PREFIX,
+    "deliver_failed": ERROR_PREFIX,
+    "ac_failed": ERROR_PREFIX,
+    "ac_timeout": ERROR_PREFIX,
+    # Success / completion
+    "delivered": SUCCESS_PREFIX,
+    "pipe_ready": SUCCESS_PREFIX,
+    "ac_completed": SUCCESS_PREFIX,
+    # In-progress / running
+    "queued": PROGRESS_PREFIX,
+    "agent_starting": PROGRESS_PREFIX,
+    "agent_started": PROGRESS_PREFIX,
+    "agent_backoff": PROGRESS_PREFIX,
+    "pipe_waiting": PROGRESS_PREFIX,
+    "agent_busy": PROGRESS_PREFIX,
+    "ac_checking": PROGRESS_PREFIX,
+    "ac_submitted": PROGRESS_PREFIX,
+    "ac_created": PROGRESS_PREFIX,
+    "ac_awaiting_confirmation": PROGRESS_PREFIX,
+    "ac_interactive": PROGRESS_PREFIX,
+    # Informational only (received, ac_unknown, and unknown events)
+}
 
 # Event name -> English text shown in WeChat. {detail} is filled when the event
 # carries a reason, a session identifier, or a byte count.
@@ -66,6 +101,9 @@ STAGE_TEXT = {
 def format_stage(event: str, detail: str = "") -> str:
     """Render one marked English progress event for WeChat.
 
+    The leading symbol conveys the actual status: ❌ for rejection/failure/error,
+    ✅ for success/completion, 🔄 for in-progress, ℹ️ for informational only.
+
     Args:
         event (str): The event name emitted by the agent client or listener.
         detail (str): Optional reason, session identifier, or byte count.
@@ -73,13 +111,14 @@ def format_stage(event: str, detail: str = "") -> str:
     Returns:
         str: Marked English text, including a fallback for an unknown event.
     """
+    prefix = EVENT_SYMBOL.get(event, STATUS_PREFIX)
     template = STAGE_TEXT.get(event)
     if template is None:
         body = f"Status update: {event}" + (f" ({detail})" if detail else "")
-        return f"{STATUS_PREFIX}{body}"
+        return f"{prefix}{body}"
     if "{detail}" in template:
         template = template.replace("{detail}", detail or "unknown reason")
-    return f"{STATUS_PREFIX}{template}"
+    return f"{prefix}{template}"
 
 
 class ProgressReporter:
