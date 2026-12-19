@@ -6,8 +6,9 @@
 .state
 .state/*
 
-# Local scratch space for tests and one-off verification scripts.
+# Local scratch space for tests, one-off verification scripts, and AI task ledgers.
 .tmp/
+.task/
 
 # Python bytecode and the uv-managed environment.
 __pycache__/
