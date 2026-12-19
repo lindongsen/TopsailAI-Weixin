@@ -2026,3 +2026,239 @@ def test_inject_btw_ignores_a_non_string_session_id(tmp_path):
     assert reply["ok"] is True
     assert reply["injected"] is True
     assert btw.calls == ["odd producer"]
+
+class MediaRecorder:
+    """Capture media calls accepted by the bridge."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.calls = []
+        self._fail = fail
+
+    async def __call__(
+        self, user_id: str, media_path: str, kind: str, fallback_as_file: bool
+    ) -> None:
+        self.calls.append((user_id, media_path, kind, fallback_as_file))
+        if self._fail:
+            raise RuntimeError("media transport down")
+
+
+def test_send_media_accepts_an_allowlisted_file(tmp_path):
+    """A bounded regular file below an approved root reaches the adapter."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media",
+                    "to": "user-a",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply == {"ok": True}
+    assert recorder.calls == [("user-a", str(media.resolve()), "image", True)]
+
+
+def test_send_media_rejects_path_escape_before_callback(tmp_path):
+    """A source outside the approved root must never reach media transport."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    outside = tmp_path / "private.jpg"
+    outside.write_bytes(b"private")
+    socket_path = str(tmp_path / "bridge-escape.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media",
+                    "to": "user-a",
+                    "media_path": str(outside),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "outside" in reply["error"]
+    assert recorder.calls == []
+
+
+def test_send_media_rejects_symlink_escape(tmp_path):
+    """Resolving a symlink must not permit access outside an approved root."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    outside = tmp_path / "private.jpg"
+    outside.write_bytes(b"private")
+    link = root / "photo.jpg"
+    link.symlink_to(outside)
+    server = bridge_server.BridgeServer(
+        str(tmp_path / "unused.sock"),
+        state.ListenerState(),
+        Recorder(),
+        send_media=MediaRecorder(),
+        outbound_media_dirs=(str(root),),
+    )
+    with pytest.raises(ValueError, match="outside"):
+        server._validate_media_path(str(link), "image")
+
+
+def test_send_media_rejects_kind_extension_and_size(tmp_path):
+    """Kind, extension, empty-file, and size gates run before upload."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    wrong = root / "photo.txt"
+    wrong.write_bytes(b"not image")
+    empty = root / "empty.jpg"
+    empty.write_bytes(b"")
+    large = root / "large.mp4"
+    large.write_bytes(b"12345")
+    server = bridge_server.BridgeServer(
+        str(tmp_path / "unused.sock"),
+        state.ListenerState(),
+        Recorder(),
+        send_media=MediaRecorder(),
+        outbound_media_dirs=(str(root),),
+        media_max_bytes=4,
+        video_max_bytes=4,
+    )
+    with pytest.raises(ValueError, match="must use one of"):
+        server._validate_media_path(str(wrong), "image")
+    with pytest.raises(ValueError, match="empty"):
+        server._validate_media_path(str(empty), "image")
+    with pytest.raises(ValueError, match="exceeds"):
+        server._validate_media_path(str(large), "video")
+
+
+def test_send_media_requires_context_token(tmp_path):
+    """WeChat media cannot be sent before the conversation supplies a token."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-token.sock")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        state.ListenerState(),
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media",
+                    "to": "user-a",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "messages the bot" in reply["error"]
+    assert recorder.calls == []
+
+
+def test_send_media_voice_defaults_to_file_fallback(tmp_path):
+    """Voice defaults to the listener-owned MP3 file fallback path."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "message.ogg"
+    media.write_bytes(b"original-audio")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        str(tmp_path / "unused.sock"),
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    reply = _run(
+        server._action_send_media(
+            {
+                "to": "user-a",
+                "media_path": str(media),
+                "kind": "voice",
+            }
+        )
+    )
+
+    assert reply == {"ok": True}
+    assert recorder.calls == [
+        ("user-a", str(media.resolve()), "voice", True)
+    ]
+
+
+def test_send_media_voice_rejects_disabled_file_fallback(tmp_path):
+    """Disabling fallback refuses native voice before path access or upload."""
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        str(tmp_path / "unused.sock"),
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(tmp_path),),
+    )
+
+    reply = _run(
+        server._action_send_media(
+            {
+                "to": "user-a",
+                "media_path": str(tmp_path / "missing.wav"),
+                "kind": "voice",
+                "fallback_as_file": False,
+            }
+        )
+    )
+
+    assert reply["ok"] is False
+    assert "not rendered" in reply["error"]
+    assert recorder.calls == []

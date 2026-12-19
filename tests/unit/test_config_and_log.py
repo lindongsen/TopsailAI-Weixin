@@ -12,7 +12,6 @@ bounded disk usage, because an unbounded log eventually fills the disk.
 import os
 
 import config
-import pytest
 import rotating_log
 import weixin_media
 
@@ -252,3 +251,32 @@ def test_bridge_exclude_session_ids_defaults_to_empty(monkeypatch):
         "TOPSAILAI_WEIXIN_BRIDGE_EXCLUDE_SESSION_IDS", raising=False
     )
     assert config.load_config().bridge_exclude_session_ids == ()
+
+
+def test_outbound_media_dirs_default_to_workspace_and_media(monkeypatch, tmp_path):
+    """Outbound media defaults must stay within bridge-owned working roots."""
+    workspace = tmp_path / "workspace"
+    state_dir = tmp_path / "state"
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WORKSPACE", str(workspace))
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_OUTBOUND_MEDIA_DIRS", raising=False)
+    resolved = config.load_config()
+    assert resolved.outbound_media_dirs == (
+        str(workspace.resolve()),
+        str((state_dir / "media").resolve()),
+    )
+
+
+def test_outbound_media_dirs_are_absolute_deduplicated_paths(monkeypatch, tmp_path):
+    """Configured roots are normalised once at the configuration boundary."""
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    monkeypatch.setenv(
+        "TOPSAILAI_WEIXIN_OUTBOUND_MEDIA_DIRS",
+        f"{first},{second},{first}",
+    )
+    resolved = config.load_config()
+    assert resolved.outbound_media_dirs == (
+        str(first.resolve()),
+        str(second.resolve()),
+    )

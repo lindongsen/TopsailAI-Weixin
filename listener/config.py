@@ -110,6 +110,7 @@ class ListenerConfig:
     queue_max: int = DEFAULT_QUEUE_MAX
     progress_enabled: bool = DEFAULT_PROGRESS_ENABLED
     media_dir: str = ""
+    outbound_media_dirs: tuple[str, ...] = ()
     message_index_path: str = ""
     message_index_max: int = DEFAULT_MESSAGE_INDEX_MAX
     # Reply tokens are persisted so a restart does not kill the reply channel.
@@ -306,6 +307,26 @@ def _read_blocked_texts() -> tuple[str, ...]:
     return parsed or DEFAULT_BLOCKED_TEXTS
 
 
+def _read_outbound_media_dirs(defaults: tuple[str, ...]) -> tuple[str, ...]:
+    """Read absolute directories from which the bridge may send media.
+
+    Args:
+        defaults (tuple[str, ...]): Safe project-owned roots used when unset.
+
+    Returns:
+        tuple[str, ...]: Absolute configured roots with duplicates removed.
+    """
+    raw = os.environ.get("TOPSAILAI_WEIXIN_OUTBOUND_MEDIA_DIRS", "")
+    values = tuple(part.strip() for part in raw.split(",") if part.strip())
+    selected = values or defaults
+    absolute = []
+    for value in selected:
+        path = os.path.abspath(os.path.expanduser(value))
+        if path not in absolute:
+            absolute.append(path)
+    return tuple(absolute)
+
+
 def _read_bridge_exclude_session_ids() -> tuple[str, ...]:
     """Read the session ids the bridge must refuse for btw injection.
 
@@ -436,6 +457,7 @@ def load_config() -> ListenerConfig:
         ),
         bridge_exclude_session_ids=_read_bridge_exclude_session_ids(),
         media_dir=media_dir,
+        outbound_media_dirs=_read_outbound_media_dirs((workspace, media_dir)),
         message_index_path=message_index_path,
         message_index_max=_read_int(
             "TOPSAILAI_WEIXIN_MESSAGE_INDEX_MAX", DEFAULT_MESSAGE_INDEX_MAX

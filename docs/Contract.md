@@ -22,6 +22,7 @@ This document defines the boundary between the WeChat iLink bridge and TopsailAI
 | S-02 | TopsailAI agent tool call | WeChat iLink bridge | Agent to bridge | WeChat bridge |
 | S-03 | WeChat iLink bridge | Agent Cluster CLI | Bridge to cluster | Agent Cluster CLI |
 | S-04 | WeChat iLink bridge | Agent Cluster interactive REPL | Bridge to cluster REPL | Agent Cluster CLI |
+| S-05 | WeChat iLink bridge | WeChat iLink media transport | Bridge to WeChat | WeChat bridge |
 
 ## S-01 TopsailAI CLI boundary
 
@@ -178,6 +179,8 @@ The agent reaches WeChat only through a tool that the bridge publishes as a plug
 
 The seam carries one request, `{"action": "reply_now", "text": "..."}`, and one reply: `{"ok": true, "sent": true, "to": "<user-id>"}`, `{"ok": true, "sent": false, "reason": "no pending weixin reply"}`, `{"ok": true, "sent": false, "reason": "no context token for <user-id>"}`, or `{"ok": false, "error": "reply failed: ...", "to": "<user-id>"}`.
 
+The seam also carries `{"action": "send_media", "to": "<user-id>", "media_path": "<absolute-path>", "kind": "image|video|voice|file", "fallback_as_file": true}`. The listener accepts it only when the conversation has a cached context token and the resolved source is a regular, non-empty file inside a configured outbound-media directory. The kind controls the allowlisted extensions and size cap; a symlink escape, kind mismatch, or oversized source is refused before upload. The reply reports success or a bounded failure reason and never contains credentials.
+
 The seam also carries `{"action": "notify_pending", "text": "..."}` with the same reply shape, used to tell the operator what the agent is waiting for. One agent-side caller uses it: the notice hook script bound at the three input checkpoints (`TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE`, `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES`, `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION`), which reports the prompt the agent is about to read, including a blocking decision so an operator away from the terminal can answer from the phone. Every checkpoint addresses the same waiting conversation and none consumes the marker, so the final answer still arrives. The delivered text begins with `❓ [<identity>] [Input needed] `, never the status prefix, because this notice asks the operator to act rather than reporting a stage, and the notice is a side effect that must never fail the turn: a bridge error is reported to the agent and the decision still runs. The identity tag names the waiting agent as `manager`, `member:<name>`, or `unknown`, because one conversation carries the Manager and every member and the operator must know whose intermediate result he is reading; the hook resolves it from the session metadata TopsailAI publishes plus the ancestor chain of its own process, and reports `unknown` rather than guessing, because a wrong label would make a member's intermediate result read as the Manager's answer.
 
 Required semantics:
@@ -250,6 +253,22 @@ Confirmation authority: for `/ac stop` the confirmation prompt belongs to the cl
 Lifecycle ownership: the bridge owns the tmux session and is the only writer of its durable state record. It starts a replacement only after a successful observation proves the recorded session is gone. A failed, timed-out, or ambiguous observation retains the record and starts nothing, because a failed query is not evidence that the session is absent. If the observation reports a live session, the bridge adopts it instead of starting a second one.
 
 Forbidden crossings: the bridge MUST NOT import cluster internal modules, MUST NOT open a cluster socket or database directly, and MUST NOT reproduce cluster inventory or session logic locally. The bridge MUST NOT answer a REPL confirmation prompt on the operator's behalf, MUST NOT paste a command into a terminal whose state is unknown, and MUST NOT start a second REPL while the recorded one may still be alive.
+
+## S-05 WeChat outbound-media boundary
+
+The listener is the sole owner of the bot token and therefore owns the whole outbound-media transaction: validate the source, read bounded bytes, request an iLink upload URL, encrypt with AES-128-ECB and PKCS7 padding, upload to the WeChat CDN, and send one matching media item with the conversation context token. The agent and plugin tool never receive the token, AES key, upload URL, or encrypted query parameter.
+
+Direction: bridge to WeChat. Transport class: authenticated iLink JSON requests plus an encrypted CDN byte upload. The source crosses the local agent-to-bridge seam only as an absolute path and kind; binary data never travels through the bridge socket.
+
+Source authorization is fail-closed. Approved roots are configured at startup. The bridge resolves the path and every root, requires the source to remain below one root, rejects a root itself, and requires a regular non-empty file. Image, video, and voice use extension allowlists appropriate to their kind; file accepts any safe basename. Image, file, and voice share a bounded media cap and video has its own larger bounded cap. Validation occurs before file contents are read or any upload request is made.
+
+Outbound native voice rendering is unavailable at the external iLink boundary: WeChat accepts a bot `voice_item` and may return a message identifier but does not render the message in clients. The Boolean `fallback_as_file` defaults to true for every kind. Voice therefore skips the unusable native item, converts the bounded source to MP3, and uploads the MP3 as a file item; when fallback is false, voice is rejected before upload. Image and video attempt their native item first and, only when upload or final send raises an observable failure, retry once by uploading the unchanged source as a file item. File is already the fallback representation and is sent once. The bridge cannot observe whether a client rendered an API-accepted item, so an accepted native send never triggers a speculative duplicate file. A timeout or broken response after the server accepted a native item is also observationally ambiguous; the default fallback may therefore produce both a native item and a file. This duplicate risk is the explicit tradeoff of default fallback and can be disabled by the caller.
+
+The CDN upload uses a fresh random file key and AES key per message. The `CDNMedia.aes_key` field carries Base64 of the AES key's lowercase hexadecimal text, matching the client-visible media convention verified by the deployed iLink implementations. The upload-URL request carries the plaintext size and MD5 plus the padded ciphertext size. Only the encrypted bytes are uploaded. A 4xx CDN response is final; transient transport and server failures may be retried at most three times. A successful upload must return `x-encrypted-param`; its absence is failure. A send is successful only after the final iLink message request succeeds.
+
+Compatibility: the pinned community SDK does not expose upload, so this project implements the verified protocol at the existing adapter boundary without modifying the dependency. The verified usable iLink item mapping is image type 2, file type 4, and video type 5. Voice type 3 remains unavailable until client rendering is independently proven; an API success response alone is insufficient.
+
+Forbidden crossings: no arbitrary host path, relative path, directory, device, symlink escape, unbounded file, plaintext CDN upload, token disclosure, or direct SDK modification. The bridge must not report success after only obtaining an upload URL or uploading bytes; final message acceptance is required.
 
 ## Current CLI contract
 

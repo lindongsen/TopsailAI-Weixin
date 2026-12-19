@@ -5,7 +5,7 @@ Maintainer: DawsonLin <lin_dongsen@126.com>
 Package: topsailai-weixin
 Version: __VERSION__
 Architecture: __ARCH__
-Depends: python3, systemd, bash
+Depends: python3, systemd, bash, ffmpeg
 Recommends: uv
 Description: WeChat iLink bot bridge for TopsailAI agents
  Runs a resident listener that long-polls the WeChat iLink Bot API and

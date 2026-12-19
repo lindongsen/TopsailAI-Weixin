@@ -40,6 +40,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_BLOCKED_TEXT_REPLY` | string | built-in status line | Reply sent when a message is refused as a blocked text; an empty value falls back to the built-in wording |
 | `TOPSAILAI_WEIXIN_BRIDGE_EXCLUDE_SESSION_IDS` | csv | empty | Session ids the bridge must refuse for `inject_btw` requests carrying a matching `session_id` field, so a producer that loops back into its own session is stopped at the bridge instead of relying on the producer's own guard; a request without `session_id` is never filtered, and an empty value disables the filter |
 | `TOPSAILAI_WEIXIN_MEDIA_DIR` | path | `<state>/media` | Directory holding decrypted inbound images, files, voice messages and videos handed to the agent |
+| `TOPSAILAI_WEIXIN_OUTBOUND_MEDIA_DIRS` | csv paths | `<workspace>,<state>/media` | Absolute directory roots from which `send_media` may read local files. Paths are resolved before containment checks; a source outside every root or escaping through a symlink is refused. Changes require a listener restart |
 | `TOPSAILAI_WEIXIN_CDN_BASE_URL` | string | `https://novac2c.cdn.weixin.qq.com/c2c` | CDN host serving encrypted inbound media |
 | `TOPSAILAI_WEIXIN_MEDIA_MAX_AGE_S` | float | `2592000` | Age after which a stored inbound image, file, voice message or video is deleted; the default is 30 days and the value must stay positive |
 | `TOPSAILAI_WEIXIN_MEDIA_TIMEOUT_S` | float | `30` | Timeout for one inbound media download |

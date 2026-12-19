@@ -99,6 +99,37 @@ def call_bridge(payload: dict, config: BridgeConfig) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
+def send_media(
+    to: str,
+    media_path: str,
+    kind: str,
+    config: BridgeConfig,
+    fallback_as_file: bool = True,
+) -> dict:
+    """Request one outbound media send through the local bridge.
+
+    Args:
+        to (str): WeChat user id.
+        media_path (str): Absolute local source path.
+        kind (str): One of image, video, voice, or file.
+        config (BridgeConfig): Resolved bridge location and timeout.
+        fallback_as_file (bool): Enable the default file fallback for every media kind.
+
+    Returns:
+        dict: The decoded bridge reply.
+    """
+    return call_bridge(
+        {
+            "action": "send_media",
+            "to": to,
+            "media_path": media_path,
+            "kind": kind,
+            "fallback_as_file": fallback_as_file,
+        },
+        config,
+    )
+
+
 def describe_failure(error: Exception, config: BridgeConfig) -> str:
     """Build an actionable error string for a failed bridge call.
 

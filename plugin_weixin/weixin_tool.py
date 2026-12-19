@@ -73,6 +73,53 @@ def send(to: str, text: str) -> str:
     return f"error: {reason}"
 
 
+def send_media(
+    to: str, media_path: str, kind: str, fallback_as_file: bool = True
+) -> str:
+    """Send one local image, video, voice message, or file through WeChat.
+
+    The source must be an absolute path inside a directory approved by the
+    listener. File fallback defaults on: voice is converted to MP3 and sent
+    as a file, while image and video retry their unchanged source as a file
+    after an observable native-send failure.
+
+    Args:
+        to (str): WeChat user id obtained from weixin_tool-recent.
+        media_path (str): Absolute path to the local source file.
+        kind (str): One of image, video, voice, or file.
+        fallback_as_file (bool): Enable file fallback for every media kind.
+            Defaults to true.
+
+    Returns:
+        str: "ok" when WeChat accepted the message, otherwise
+            "error: <reason>".
+    """
+    if not isinstance(to, str) or not to.strip():
+        return "error: parameter 'to' must be a non-empty WeChat user id"
+    if not isinstance(media_path, str) or not media_path.strip():
+        return "error: parameter 'media_path' must be a non-empty absolute path"
+    if kind not in {"image", "video", "voice", "file"}:
+        return "error: parameter 'kind' must be image, video, voice, or file"
+    if not isinstance(fallback_as_file, bool):
+        return "error: parameter 'fallback_as_file' must be a boolean"
+
+    config = _load_config()
+    try:
+        reply = weixin_bridge.send_media(
+            to.strip(),
+            media_path.strip(),
+            kind,
+            config,
+            fallback_as_file=fallback_as_file,
+        )
+    except Exception as error:
+        return _describe_failure(error, config)
+    if reply.get("ok"):
+        return "ok"
+    reason = reply.get("error") or "unknown bridge error"
+    return f"error: {reason}"
+
+
 def recent(limit: int = 10) -> str:
     """List recent inbound WeChat messages known to the local weixin bridge.
 
@@ -147,6 +194,7 @@ def status() -> str:
 
 TOOLS = dict(
     send=send,
+    send_media=send_media,
     recent=recent,
     status=status,
 )
@@ -179,6 +227,47 @@ TOOLS_INFO = {
                     },
                 },
                 "required": ["to", "text"],
+            },
+        },
+    },
+    "send_media": {
+        "type": "function",
+        "function": {
+            "name": "weixin_tool-send_media",
+            "description": (
+                "Send one local image, video, or file through the WeChat "
+                "bridge. File fallback defaults on: voice becomes an MP3 "
+                "file, and failed native image or video sends retry the "
+                "unchanged source as a file. The path must be absolute and "
+                "inside an approved directory."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {
+                        "type": "string",
+                        "description": "WeChat user id from weixin_tool-recent.",
+                    },
+                    "media_path": {
+                        "type": "string",
+                        "description": "Absolute path to the local media file.",
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["image", "video", "voice", "file"],
+                        "description": "How WeChat should render the media.",
+                    },
+                    "fallback_as_file": {
+                        "type": "boolean",
+                        "default": True,
+                        "description": (
+                            "Enable default file fallback for all kinds. "
+                            "Voice is converted to MP3; image and video keep "
+                            "their source bytes when fallback is needed."
+                        ),
+                    },
+                },
+                "required": ["to", "media_path", "kind"],
             },
         },
     },

@@ -339,6 +339,47 @@ Two hard limits come from WeChat, not from this project:
   cannot be contacted.
 - **Text is chunked at 2000 characters.** Long answers are split automatically.
 
+### Sending images, video, voice, and files
+
+The optional `weixin_tool-send_media` action sends one local file to a WeChat
+conversation that has already messaged the bot. It requires the recipient id
+returned by `weixin_tool-recent`, an absolute source path, and one kind:
+`image`, `video`, `voice`, or `file`. WeChat currently accepts outbound bot
+voice items but does not render them in clients.
+
+The listener does not accept arbitrary host paths. The resolved source must stay
+below one of the comma-separated roots in
+`TOPSAILAI_WEIXIN_OUTBOUND_MEDIA_DIRS`. The default permits the agent workspace
+and the bridge's inbound-media directory. Add another absolute root only when
+the agent must deliberately send files from it; never approve `/`, a home
+directory, or a shared secret/configuration directory. A symlink that resolves
+outside an approved root is rejected.
+
+Images, files, and voice sources are limited to 20 MiB. Video sources are
+limited to 64 MiB. Image, video, and voice kinds also require an extension that
+matches the kind. `fallback_as_file` defaults to true for every kind. Voice is
+known not to render as a native bot item, so the listener converts it to MP3
+and sends the MP3 as a file. Image and video first use their native item and
+retry the unchanged source as a file only when upload or final send reports a
+failure. File already uses the fallback form. Setting `fallback_as_file=false`
+disables these retries and makes voice return unsupported.
+
+Voice-to-MP3 fallback requires `ffmpeg` on the listener host. The Debian package
+declares `ffmpeg` as a runtime dependency; source-based installations must
+provide it separately before voice fallback is used.
+
+Outbound media uses the same conversation context-token rule as text: a user
+who has never messaged the bot cannot receive a proactive media message. A tool
+result of `ok` means the encrypted CDN upload completed and the final iLink send
+was accepted. Upload or final-send failures are returned as errors. The bridge
+cannot observe whether the client displayed an API-accepted native item, so
+client-side non-rendering does not trigger a duplicate file send.
+
+Changing `TOPSAILAI_WEIXIN_OUTBOUND_MEDIA_DIRS` or deploying this feature does
+not affect the running listener until it is restarted. Review the configuration
+and run the normal service restart only after the current host has authority to
+poll this bot; never start a second listener on a standby host.
+
 ### Status lines
 
 The service terminal is not visible, so every stage is echoed into the

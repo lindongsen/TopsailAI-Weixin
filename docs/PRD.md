@@ -22,6 +22,8 @@ While a task is running, the agent may answer the operator through one tool acti
 
 The bridge persists the bounded set of conversation context tokens required by WeChat replies, so a listener restart does not silently disable replies until the operator sends another message. The store is owner-only, configurable, and may be disabled; a missing, malformed, or unwritable store never prevents the listener from starting or receiving messages.
 
+An agent may send an image, video, or file to a conversation that already supplied a context token. The request names a local path and a media kind; the bridge accepts only a regular, non-empty file whose resolved path stays inside the configured outbound-media directories, whose extension matches the requested kind, and whose size stays within the bounded per-kind limit. The listener, as sole bot-token owner, encrypts and uploads the bytes to the WeChat CDN and sends the matching iLink media item. Fallback-to-file is enabled by default for every kind. WeChat currently accepts outbound bot voice items but does not render them in the client, so voice is converted to MP3 and sent as a normal file attachment. Image and video first use their native items and, when upload or final send reports failure, automatically retry the unchanged source as a file. A file request is already in fallback form. The caller may set `fallback_as_file=false` to disable fallback; voice then reports unsupported.
+
 An allowlisted operator may also send a message whose first non-whitespace character is `/`. Such a message is a command, not agent input: the bridge answers it locally by running one subcommand of the public `agent-cluster-cli` and replying with the rendered result. A command the bridge does not implement is an error that lists the implemented commands; it is never delivered to the agent as plain text. The allowlist check stays the first gate, so a stranger cannot run a command. A command whose result the bridge renders itself consumes the cluster's documented JSON output, because a terminal table is unreadable on a phone; `/list` is the first such command and answers with a short summary plus one readable block per session.
 
 Two commands are destructive: `/stop` ends a live session and `/clean` deletes provider-owned expired artifacts. Neither runs on the first message. The bridge resolves the exact target, replies with a short random code bound to the sender, the action, the resolved target, and a short expiry, and runs nothing. The operator sends the code back, and only then does the bridge run the command. A code is single use and is rejected when the sender, action, target, or expiry does not match. Success is judged from the command's structured receipt, because the CLI can exit successfully while reporting a rejected command.
@@ -51,6 +53,7 @@ An accepted text message whose whole content equals one of a configurable list o
 - Let an allowlisted operator ask `/status` and learn the state of the agent this listener launched, including whether that reading is stale or unknown, and what that agent has consumed and is doing.
 - Let an allowlisted operator ask `/sessions` and see the most recent sessions this listener launched, newest first, including sessions that have already stopped.
 - Preserve inbound content the operator actually sent: a quoted message reaches the agent as readable text ahead of the operator's own comment, and an image or file reaches the agent as a usable local file rather than a placeholder.
+- Let an agent send a bounded image, video, or file from an approved local directory to an existing WeChat conversation without receiving the bot token, and provide default file fallback for every kind while native bot voice rendering is unavailable.
 - Let an allowlisted operator drive one persistent interactive Agent Cluster REPL through `/ac`, so interactive scope survives between commands and the visible result returns to the conversation.
 - Refuse an accepted text message that is only one character or one word, and say so, so an accidental send never costs an agent turn.
 
@@ -77,6 +80,7 @@ As the WeChat bot owner, I want accepted messages to operate one headless Topsai
 | PRD-M02 | Mid-turn WeChat reply while a task keeps running | In progress | tools |
 | PRD-M03 | Slash commands answered locally through the Agent Cluster CLI | In progress | listener |
 | PRD-M04 | Persistent interactive Agent Cluster REPL driven by `/ac` | In progress | listener |
+| PRD-M05 | Secure outbound media delivery with default file fallback | In progress | listener and tools |
 
 ## Priority
 
@@ -84,6 +88,15 @@ Must have.
 
 ## Global acceptance criteria
 
+- Given an agent requests image, video, or file delivery to a conversation with a cached context token, when the source is a regular non-empty file inside an approved outbound-media directory and passes the kind and size policy, then the bridge uploads it and sends the matching iLink media item.
+- Given a requested media path is relative, outside all approved directories, escapes through a symlink, is not a regular file, is empty, exceeds its kind limit, or does not match the requested kind, then the bridge refuses it before upload and reports the reason.
+- Given an audio source is sent as voice with `fallback_as_file=false`, then the bridge reports that native bot voice rendering is unsupported and performs no upload.
+- Given an audio source is sent as voice with the default `fallback_as_file=true`, then the bridge converts it to MP3 and sends that MP3 as a normal file attachment.
+- Given image or video native upload or final send reports failure with the default `fallback_as_file=true`, then the bridge retries once by sending the unchanged source as a normal file attachment.
+- Given file is requested, then the bridge sends it as a file directly and performs no recursive fallback.
+- Given `fallback_as_file=false`, then image and video do not fall back after a native failure, file remains a file send, and voice reports unsupported before upload.
+- Given a native send API returns success but the WeChat client does not display the item, then the bridge cannot detect that client state and does not claim to provide delivery-confirmation-based fallback.
+- Given CDN upload or iLink send fails, then the tool reports failure and never claims that the media was sent.
 - Given no latest session is recorded, when an accepted message arrives, then the bridge launches one through `topsailai workspace agent` with `--non-interactive` and background JSON output and records its generated session identifier immediately.
 - Given a latest session is recorded, when an accepted message or delivery retry occurs, then the bridge queries and reuses that session rather than launching another.
 - Given the latest session has a running process, including a replacement generation, when the bridge observes it through the public listing, then the bridge uses that process and does not launch a new session.

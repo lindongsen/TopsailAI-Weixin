@@ -130,6 +130,8 @@ class Listener:
                 max_bytes=config.media_max_bytes,
                 video_max_bytes=config.video_max_bytes,
             ),
+            cdn_base_url=config.cdn_base_url,
+            media_timeout_s=config.media_timeout_s,
             message_index=MessageIndex(
                 path=config.message_index_path,
                 log=log.write,
@@ -141,6 +143,10 @@ class Listener:
             socket_path=config.socket_path,
             state=self._state,
             send_text=self._send_text,
+            send_media=self._send_media,
+            outbound_media_dirs=config.outbound_media_dirs,
+            media_max_bytes=config.media_max_bytes,
+            video_max_bytes=config.video_max_bytes,
             inject_inbound=self._inject_inbound,
             inject_btw=self._inject_btw,
             operator_user=config.operator_user,
@@ -717,6 +723,43 @@ class Listener:
                 f"no context token for {user_id}; that user must message the bot first"
             )
         await self._adapter.send_text(user_id, context_token, text)
+
+    async def _send_media(
+        self,
+        user_id: str,
+        media_path: str,
+        kind: str,
+        fallback_as_file: bool,
+    ) -> None:
+        """Send one validated local media file with the cached context token."""
+        context_token = self._state.context_token_for(user_id)
+        if not context_token:
+            raise RuntimeError(
+                f"no context token for {user_id}; that user must message the bot first"
+            )
+        if kind == "voice":
+            if not fallback_as_file:
+                raise ValueError("native WeChat bot voice messages are unsupported")
+            await self._adapter.send_voice_as_file(
+                user_id, context_token, media_path
+            )
+            return
+        senders = {
+            "image": self._adapter.send_image,
+            "video": self._adapter.send_video,
+            "file": self._adapter.send_file,
+        }
+        sender = senders.get(kind)
+        if sender is None:
+            raise ValueError(f"unsupported media kind: {kind}")
+        try:
+            await sender(user_id, context_token, media_path)
+        except SessionExpired:
+            raise
+        except Exception:
+            if not fallback_as_file or kind == "file":
+                raise
+            await self._adapter.send_file(user_id, context_token, media_path)
 
     async def _sleep(self, seconds: float) -> None:
         """Sleep, but wake immediately when a stop is requested.

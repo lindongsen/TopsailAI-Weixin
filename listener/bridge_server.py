@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import socket
+from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -24,6 +25,16 @@ from state import ListenerState
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_TEXT_CHARS = 8000
+MAX_MEDIA_BYTES = 20 * 1024 * 1024
+MAX_VIDEO_BYTES = 64 * 1024 * 1024
+MEDIA_KINDS = frozenset({"image", "video", "voice", "file"})
+MEDIA_SUFFIXES = {
+    "image": frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp"}),
+    "video": frozenset({".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}),
+    "voice": frozenset(
+        {".wav", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".amr"}
+    ),
+}
 
 # One entry per agent that has delivered an answer. Bounded because an ai_team
 # session can start an unbounded number of members, and an unbounded map would
@@ -38,6 +49,7 @@ MAX_AGENT_DIGESTS = 200
 REPLY_PREFIX = "💬 [Reply] "
 
 SendText = Callable[[str, str], Awaitable[None]]
+SendMedia = Callable[[str, str, str, bool], Awaitable[None]]
 
 # Feeds one synthetic inbound message through the listener's own intake, so an
 # injected message passes the same allowlist, command dispatch, short-message
@@ -62,6 +74,10 @@ class BridgeServer:
         socket_path: str,
         state: ListenerState,
         send_text: SendText,
+        send_media: SendMedia | None = None,
+        outbound_media_dirs: tuple[str, ...] = (),
+        media_max_bytes: int = MAX_MEDIA_BYTES,
+        video_max_bytes: int = MAX_VIDEO_BYTES,
         inject_inbound: InjectInbound | None = None,
         inject_btw: InjectBtw | None = None,
         operator_user: str = "",
@@ -73,6 +89,12 @@ class BridgeServer:
             socket_path (str): Absolute path of the bridge socket.
             state (ListenerState): Shared listener state.
             send_text (SendText): Coroutine that sends text to one user.
+            send_media (SendMedia | None): Coroutine that sends one validated
+                local media file to a user.
+            outbound_media_dirs (tuple[str, ...]): Resolved roots from which
+                local media may be sent.
+            media_max_bytes (int): Size cap for image, file, and voice.
+            video_max_bytes (int): Separate bounded video size cap.
             inject_inbound (InjectInbound | None): Coroutine that feeds one
                 synthetic inbound message through the listener's own intake.
                 Optional so a test can build a server without a listener.
@@ -93,6 +115,13 @@ class BridgeServer:
         self._socket_path = socket_path
         self._state = state
         self._send_text = send_text
+        self._send_media = send_media
+        self._outbound_media_dirs = tuple(
+            Path(directory).expanduser().resolve()
+            for directory in outbound_media_dirs
+        )
+        self._media_max_bytes = media_max_bytes
+        self._video_max_bytes = video_max_bytes
         self._inject_inbound = inject_inbound
         self._inject_btw = inject_btw
         self._operator_user = operator_user
@@ -216,6 +245,8 @@ class BridgeServer:
         action = request.get("action")
         if action == "send":
             return await self._action_send(request)
+        if action == "send_media":
+            return await self._action_send_media(request)
         if action == "reply_pending":
             return await self._action_reply_pending(request)
         if action == "reply_agent":
@@ -272,6 +303,104 @@ class BridgeServer:
             self._state.set_error(f"send failed: {type(error).__name__}: {error}")
             return {"ok": False, "error": f"send failed: {error}"}
 
+        return {"ok": True}
+
+    def _validate_media_path(self, media_path: str, kind: str) -> Path:
+        """Resolve and authorize one outbound media source.
+
+        Args:
+            media_path (str): Absolute source path supplied by the tool.
+            kind (str): One of image, video, voice, or file.
+
+        Returns:
+            Path: The resolved regular file.
+
+        Raises:
+            ValueError: When the source violates path, kind, or size policy.
+        """
+        path = Path(media_path).expanduser()
+        if not path.is_absolute():
+            raise ValueError("parameter 'media_path' must be an absolute path")
+        try:
+            resolved = path.resolve(strict=True)
+        except (OSError, RuntimeError) as error:
+            raise ValueError("media file does not exist") from error
+        if not resolved.is_file():
+            raise ValueError("media path must name a regular file")
+        if not self._outbound_media_dirs:
+            raise ValueError("outbound media directories are not configured")
+        if not any(
+            resolved != root and resolved.is_relative_to(root)
+            for root in self._outbound_media_dirs
+        ):
+            raise ValueError("media path is outside the approved directories")
+        suffixes = MEDIA_SUFFIXES.get(kind)
+        if suffixes is not None and resolved.suffix.lower() not in suffixes:
+            allowed = ", ".join(sorted(suffixes))
+            raise ValueError(f"{kind} media must use one of: {allowed}")
+        try:
+            size = resolved.stat().st_size
+        except OSError as error:
+            raise ValueError("media file could not be inspected") from error
+        if size <= 0:
+            raise ValueError("media file cannot be empty")
+        limit = self._video_max_bytes if kind == "video" else self._media_max_bytes
+        if size > limit:
+            raise ValueError(f"{kind} media exceeds the {limit} byte cap")
+        return resolved
+
+    async def _action_send_media(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Validate and send one image, video, voice message, or file."""
+        user_id = request.get("to")
+        media_path = request.get("media_path")
+        kind = request.get("kind")
+        fallback_as_file = request.get("fallback_as_file", True)
+        if not isinstance(user_id, str) or not user_id.strip():
+            return {"ok": False, "error": "parameter 'to' must be a non-empty string"}
+        if not isinstance(media_path, str) or not media_path.strip():
+            return {
+                "ok": False,
+                "error": "parameter 'media_path' must be a non-empty string",
+            }
+        if not isinstance(kind, str) or kind not in MEDIA_KINDS:
+            return {
+                "ok": False,
+                "error": "parameter 'kind' must be image, video, voice, or file",
+            }
+        if not isinstance(fallback_as_file, bool):
+            return {
+                "ok": False,
+                "error": "parameter 'fallback_as_file' must be a boolean",
+            }
+        if kind == "voice" and not fallback_as_file:
+            return {
+                "ok": False,
+                "error": (
+                    "native WeChat bot voice messages are not rendered; set "
+                    "fallback_as_file=true to convert the audio to MP3 and send it as a file"
+                ),
+            }
+        user_id = user_id.strip()
+        if not self._state.context_token_for(user_id):
+            return {
+                "ok": False,
+                "error": (
+                    f"no conversation with {user_id}; WeChat only allows a reply "
+                    "after that user messages the bot"
+                ),
+            }
+        if self._send_media is None:
+            return {"ok": False, "error": "media sending is not configured"}
+        try:
+            path = self._validate_media_path(media_path.strip(), kind)
+            await self._send_media(user_id, str(path), kind, fallback_as_file)
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+        except Exception as error:
+            self._state.set_error(
+                f"media send failed: {type(error).__name__}: {error}"
+            )
+            return {"ok": False, "error": f"media send failed: {error}"}
         return {"ok": True}
 
     async def _action_reply_pending(self, request: dict[str, Any]) -> dict[str, Any]:

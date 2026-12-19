@@ -16,21 +16,28 @@ conversation.
 '''
 
 import asyncio
+import base64
+import hashlib
 import json
+import secrets
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 
 import aiohttp
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from qr_render import print_qr
 from weixin_bot import api, auth
 from weixin_bot.types import MessageItemType, MessageType
 
 from message_index import MessageIndex
-from weixin_media import MediaStore
+from weixin_media import MediaStore, sanitize_file_name
 
 MAX_TEXT_BYTES = 4000
 MAX_TEXT_CHARS = 2000
@@ -41,10 +48,65 @@ QR_POLL_INTERVAL_MS = 2000
 ILINK_CHANNEL_VERSION = "2.4.10"
 ILINK_APP_ID = "bot"
 ILINK_APP_CLIENT_VERSION = "132106"
+DEFAULT_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c"
+MEDIA_UPLOAD_RETRIES = 3
+MEDIA_UPLOAD_TIMEOUT_S = 60.0
+VOICE_TRANSCODE_TIMEOUT_S = 60.0
+MEDIA_TYPE_IMAGE = 1
+MEDIA_TYPE_VIDEO = 2
+MEDIA_TYPE_FILE = 3
 
 
 class SessionExpired(Exception):
     """Raised when the bot token is no longer accepted by the server."""
+
+
+@dataclass(frozen=True)
+class UploadedMedia:
+    """One encrypted object accepted by the WeChat CDN."""
+
+    media: dict[str, Any]
+    raw_size: int
+    cipher_size: int
+
+
+def _encrypt_media(plaintext: bytes, key: bytes) -> bytes:
+    """Encrypt media with the iLink AES-128-ECB and PKCS7 contract."""
+    pad_size = 16 - (len(plaintext) % 16)
+    padded = plaintext + bytes([pad_size]) * pad_size
+    encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    return encryptor.update(padded) + encryptor.finalize()
+
+
+def _convert_voice_to_mp3(data: bytes) -> bytes:
+    """Convert one bounded audio source to a widely playable MP3 file."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required for voice file fallback")
+    completed = subprocess.run(
+        [
+            ffmpeg,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-vn",
+            "-f",
+            "mp3",
+            "pipe:1",
+        ],
+        input=data,
+        capture_output=True,
+        timeout=VOICE_TRANSCODE_TIMEOUT_S,
+        check=False,
+    )
+    if completed.returncode != 0 or not completed.stdout:
+        detail = completed.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"voice MP3 conversion failed: {detail or 'ffmpeg failed'}"
+        )
+    return completed.stdout
 
 
 @dataclass
@@ -759,6 +821,9 @@ class WeixinAdapter:
         media_store: MediaStore | None = None,
         log: Callable[[str], None] | None = None,
         message_index: MessageIndex | None = None,
+        cdn_base_url: str = DEFAULT_CDN_BASE_URL,
+        media_timeout_s: float = MEDIA_UPLOAD_TIMEOUT_S,
+        voice_file_converter: Callable[[bytes], bytes] | None = None,
     ) -> None:
         """Store the credential path, protocol options, and diagnostic sink.
 
@@ -770,12 +835,19 @@ class WeixinAdapter:
             log (Callable[[str], None] | None): Bounded diagnostic log callback.
             message_index (MessageIndex | None): Resolves a quoted message id to
                 the text this bridge already observed, or None to disable it.
+            cdn_base_url (str): WeChat CDN base URL for encrypted uploads.
+            media_timeout_s (float): Timeout for one upload stage.
+            voice_file_converter (Callable | None): Converts source audio to
+                MP3 for file fallback.
         """
         self._token_path = token_path
         self._base_url = base_url or auth.DEFAULT_BASE_URL
         self._media_store = media_store
         self._log = log
         self._message_index = message_index
+        self._cdn_base_url = cdn_base_url
+        self._media_timeout_s = media_timeout_s
+        self._voice_file_converter = voice_file_converter or _convert_voice_to_mp3
         self._token = ""
 
     @property
@@ -1133,6 +1205,284 @@ class WeixinAdapter:
             ids = ",".join(message_ids) or "[none]"
             self._log(f"outbound send response fields={fields} message_ids={ids}")
         return message_ids
+
+    def _protocol_headers(self) -> dict[str, str]:
+        """Build the current authenticated iLink headers."""
+        headers = api.build_headers(self._token)
+        headers.update(
+            {
+                "iLink-App-Id": ILINK_APP_ID,
+                "iLink-App-ClientVersion": ILINK_APP_CLIENT_VERSION,
+            }
+        )
+        return headers
+
+    async def _request_upload_url(
+        self,
+        session: aiohttp.ClientSession,
+        user_id: str,
+        media_type: int,
+        plaintext: bytes,
+        ciphertext_size: int,
+        file_key: str,
+        aes_key: bytes,
+    ) -> str:
+        """Request one CDN upload URL from iLink."""
+        url = f"{self._base_url.rstrip('/')}/ilink/bot/getuploadurl"
+        payload = {
+            "filekey": file_key,
+            "media_type": media_type,
+            "to_user_id": user_id,
+            "rawsize": len(plaintext),
+            "rawfilemd5": hashlib.md5(plaintext).hexdigest(),
+            "filesize": ciphertext_size,
+            "aeskey": aes_key.hex(),
+            "no_need_thumb": True,
+            "base_info": {
+                "channel_version": ILINK_CHANNEL_VERSION,
+                "bot_agent": f"OpenClaw/{ILINK_CHANNEL_VERSION}",
+            },
+        }
+        async with session.post(
+            url, headers=self._protocol_headers(), json=payload
+        ) as response:
+            raw = await response.text()
+            try:
+                result = json.loads(raw) if raw else {}
+            except json.JSONDecodeError as error:
+                raise api.ApiError(
+                    "getuploadurl returned invalid JSON",
+                    status=response.status,
+                    payload={"body": raw[:500]},
+                ) from error
+        if not isinstance(result, dict):
+            raise api.ApiError(
+                "getuploadurl returned a non-object response",
+                status=response.status,
+                payload=result,
+            )
+        if response.status < 200 or response.status >= 300 or result.get("ret", 0) != 0:
+            code = result.get("errcode", result.get("ret"))
+            raise api.ApiError(
+                result.get("errmsg") or f"getuploadurl failed with HTTP {response.status}",
+                status=response.status,
+                code=code if isinstance(code, int) else None,
+                payload=result,
+            )
+        upload_url = result.get("upload_full_url")
+        if isinstance(upload_url, str) and upload_url.strip():
+            return upload_url.strip()
+        upload_param = result.get("upload_param")
+        if isinstance(upload_param, str) and upload_param:
+            return (
+                f"{self._cdn_base_url.rstrip('/')}/upload?"
+                f"encrypted_query_param={quote(upload_param, safe='')}"
+                f"&filekey={quote(file_key, safe='')}"
+            )
+        raise api.ApiError(
+            "getuploadurl returned no upload URL",
+            status=response.status,
+            payload=result,
+        )
+
+    async def _upload_ciphertext(
+        self,
+        session: aiohttp.ClientSession,
+        upload_url: str,
+        ciphertext: bytes,
+    ) -> str:
+        """Upload encrypted bytes and return their CDN download reference."""
+        last_error: Exception | None = None
+        for attempt in range(1, MEDIA_UPLOAD_RETRIES + 1):
+            try:
+                async with session.post(
+                    upload_url,
+                    data=ciphertext,
+                    headers={"Content-Type": "application/octet-stream"},
+                ) as response:
+                    if 400 <= response.status < 500:
+                        detail = response.headers.get("x-error-message") or (
+                            await response.text()
+                        )
+                        raise api.ApiError(
+                            detail or f"CDN upload failed with HTTP {response.status}",
+                            status=response.status,
+                        )
+                    if response.status != 200:
+                        detail = response.headers.get("x-error-message") or (
+                            await response.text()
+                        )
+                        raise aiohttp.ClientResponseError(
+                            response.request_info,
+                            response.history,
+                            status=response.status,
+                            message=detail or "CDN upload failed",
+                            headers=response.headers,
+                        )
+                    reference = response.headers.get("x-encrypted-param")
+                    if not reference:
+                        raise RuntimeError(
+                            "CDN upload response missing x-encrypted-param"
+                        )
+                    return reference
+            except api.ApiError:
+                raise
+            except Exception as error:
+                last_error = error
+                if attempt == MEDIA_UPLOAD_RETRIES:
+                    break
+        raise RuntimeError(
+            f"CDN upload failed after {MEDIA_UPLOAD_RETRIES} attempts: {last_error}"
+        ) from last_error
+
+    async def _upload_media(
+        self,
+        user_id: str,
+        plaintext: bytes,
+        media_type: int,
+    ) -> UploadedMedia:
+        """Encrypt and upload one bounded media object."""
+        if not plaintext:
+            raise ValueError("media file cannot be empty")
+        aes_key = secrets.token_bytes(16)
+        ciphertext = _encrypt_media(plaintext, aes_key)
+        file_key = secrets.token_hex(16)
+        timeout = aiohttp.ClientTimeout(total=self._media_timeout_s)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            upload_url = await self._request_upload_url(
+                session,
+                user_id,
+                media_type,
+                plaintext,
+                len(ciphertext),
+                file_key,
+                aes_key,
+            )
+            reference = await self._upload_ciphertext(
+                session, upload_url, ciphertext
+            )
+        media = {
+            "encrypt_query_param": reference,
+            "aes_key": base64.b64encode(aes_key.hex().encode("ascii")).decode(
+                "ascii"
+            ),
+            "encrypt_type": 1,
+        }
+        return UploadedMedia(media, len(plaintext), len(ciphertext))
+
+    def _media_message(
+        self,
+        user_id: str,
+        context_token: str,
+        item: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Build one completed outbound media message."""
+        return {
+            "from_user_id": "",
+            "to_user_id": user_id,
+            "client_id": str(uuid4()),
+            "message_type": MessageType.BOT,
+            "message_state": 2,
+            "context_token": context_token,
+            "item_list": [item],
+        }
+
+    async def _send_media_item(
+        self,
+        user_id: str,
+        context_token: str,
+        item: dict[str, Any],
+    ) -> None:
+        """Send one already-uploaded media item."""
+        try:
+            await self._send_official_message(
+                self._media_message(user_id, context_token, item)
+            )
+        except api.ApiError as error:
+            if error.is_session_expired:
+                raise SessionExpired(str(error)) from error
+            raise
+
+    async def send_image(
+        self, user_id: str, context_token: str, media_path: str
+    ) -> None:
+        """Upload and send one image file."""
+        raw = await asyncio.to_thread(Path(media_path).read_bytes)
+        uploaded = await self._upload_media(user_id, raw, MEDIA_TYPE_IMAGE)
+        await self._send_media_item(
+            user_id,
+            context_token,
+            {
+                "type": MessageItemType.IMAGE,
+                "image_item": {
+                    "media": uploaded.media,
+                    "mid_size": uploaded.cipher_size,
+                },
+            },
+        )
+
+    async def send_video(
+        self, user_id: str, context_token: str, media_path: str
+    ) -> None:
+        """Upload and send one video file."""
+        raw = await asyncio.to_thread(Path(media_path).read_bytes)
+        uploaded = await self._upload_media(user_id, raw, MEDIA_TYPE_VIDEO)
+        await self._send_media_item(
+            user_id,
+            context_token,
+            {
+                "type": MessageItemType.VIDEO,
+                "video_item": {
+                    "media": uploaded.media,
+                    "video_size": uploaded.cipher_size,
+                },
+            },
+        )
+
+    async def _send_file_bytes(
+        self,
+        user_id: str,
+        context_token: str,
+        raw: bytes,
+        file_name: str,
+    ) -> None:
+        """Upload bounded bytes and send them as one file attachment."""
+        name = sanitize_file_name(file_name)
+        if not name:
+            raise ValueError("media file has no safe file name")
+        uploaded = await self._upload_media(user_id, raw, MEDIA_TYPE_FILE)
+        await self._send_media_item(
+            user_id,
+            context_token,
+            {
+                "type": MessageItemType.FILE,
+                "file_item": {
+                    "media": uploaded.media,
+                    "file_name": name,
+                    "len": str(uploaded.raw_size),
+                },
+            },
+        )
+
+    async def send_file(
+        self, user_id: str, context_token: str, media_path: str
+    ) -> None:
+        """Upload and send one file attachment without changing its bytes."""
+        path = Path(media_path)
+        raw = await asyncio.to_thread(path.read_bytes)
+        await self._send_file_bytes(user_id, context_token, raw, path.name)
+
+    async def send_voice_as_file(
+        self, user_id: str, context_token: str, media_path: str
+    ) -> None:
+        """Convert source audio to MP3 and send it as a file attachment."""
+        path = Path(media_path)
+        raw = await asyncio.to_thread(path.read_bytes)
+        converted = await asyncio.to_thread(self._voice_file_converter, raw)
+        await self._send_file_bytes(
+            user_id, context_token, converted, f"{path.stem}.mp3"
+        )
+
 
     async def send_text(self, user_id: str, context_token: str, text: str) -> None:
         """Send text to one conversation, split at the protocol limit.

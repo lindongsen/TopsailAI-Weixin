@@ -1309,3 +1309,36 @@ def test_attach_media_ignores_a_video_without_a_media_descriptor():
 
     assert attached.text == "[video message]"
     assert store.videos == []
+
+
+def test_voice_file_conversion_returns_mp3_bytes(monkeypatch):
+    """Voice fallback returns the non-empty MP3 produced by ffmpeg."""
+    class Completed:
+        returncode = 0
+        stdout = b"ID3converted"
+        stderr = b""
+
+    monkeypatch.setattr(weixin_adapter.shutil, "which", lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(
+        weixin_adapter.subprocess, "run", lambda *args, **kwargs: Completed()
+    )
+
+    assert weixin_adapter._convert_voice_to_mp3(b"source") == b"ID3converted"
+
+
+def test_voice_file_conversion_reports_ffmpeg_failure(monkeypatch):
+    """A failed conversion never uploads the original audio as an MP3."""
+    class Completed:
+        returncode = 1
+        stdout = b""
+        stderr = b"invalid source"
+
+    monkeypatch.setattr(weixin_adapter.shutil, "which", lambda _name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(
+        weixin_adapter.subprocess, "run", lambda *args, **kwargs: Completed()
+    )
+
+    import pytest
+
+    with pytest.raises(RuntimeError, match="invalid source"):
+        weixin_adapter._convert_voice_to_mp3(b"source")

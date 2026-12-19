@@ -85,8 +85,8 @@ def bridge_factory(socket_dir, monkeypatch):
 
 
 def test_tools_registry_shape():
-    """The module must expose the three documented actions."""
-    assert set(weixin_tool.TOOLS) == {"send", "recent", "status"}
+    """The module must expose the four documented actions."""
+    assert set(weixin_tool.TOOLS) == {"send", "send_media", "recent", "status"}
     assert weixin_tool.FLAG_TOOL_ENABLED is False
     for name in weixin_tool.TOOLS:
         assert callable(weixin_tool.TOOLS[name])
@@ -204,3 +204,61 @@ def test_config_rejects_bad_timeout(monkeypatch):
 
     monkeypatch.setenv("TOPSAILAI_WEIXIN_TIMEOUT_MS", "-5")
     assert weixin_tool._load_config().timeout_s == pytest.approx(15.0)
+
+
+def test_send_media_success(bridge_factory):
+    """A media request must carry its recipient, absolute path, and kind."""
+    bridge = bridge_factory({"ok": True})
+    result = weixin_tool.send_media(
+        "user@im.wechat", "/approved/photo.jpg", "image"
+    )
+    assert result == "ok"
+    assert bridge.requests[0] == {
+        "action": "send_media",
+        "to": "user@im.wechat",
+        "media_path": "/approved/photo.jpg",
+        "kind": "image",
+        "fallback_as_file": True,
+    }
+
+
+def test_send_media_rejects_invalid_arguments_before_bridge(bridge_factory):
+    """Malformed media calls must not touch the local bridge."""
+    bridge = bridge_factory({"ok": True})
+    assert weixin_tool.send_media("", "/approved/a.jpg", "image").startswith(
+        "error:"
+    )
+    assert weixin_tool.send_media("user@im.wechat", "", "image").startswith(
+        "error:"
+    )
+    assert weixin_tool.send_media(
+        "user@im.wechat", "/approved/a.jpg", "archive"
+    ).startswith("error:")
+    assert weixin_tool.send_media(
+        "user@im.wechat", "/approved/a.wav", "voice", "yes"
+    ).startswith("error:")
+    assert bridge.requests == []
+
+
+def test_send_media_voice_can_disable_file_fallback(bridge_factory):
+    """The explicit false value reaches the bridge without coercion."""
+    bridge = bridge_factory({"ok": False, "error": "native voice unsupported"})
+
+    result = weixin_tool.send_media(
+        "user@im.wechat",
+        "/approved/message.wav",
+        "voice",
+        fallback_as_file=False,
+    )
+
+    assert result == "error: native voice unsupported"
+    assert bridge.requests[0]["fallback_as_file"] is False
+
+
+def test_send_media_bridge_failure_is_returned(bridge_factory):
+    """A rejected media source must stay a visible tool failure."""
+    bridge_factory({"ok": False, "error": "media path is outside approved roots"})
+    result = weixin_tool.send_media(
+        "user@im.wechat", "/private/photo.jpg", "image"
+    )
+    assert result == "error: media path is outside approved roots"
