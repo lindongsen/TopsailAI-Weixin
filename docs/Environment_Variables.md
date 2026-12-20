@@ -20,9 +20,9 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 
 | Variable | Type | Default | Meaning |
 |---|---|---|---|
-| `TOPSAILAI_WEIXIN_STATE_DIR` | path | `<project>/.state` | Directory holding the token, lock, bridge socket, and listener log |
+| `TOPSAILAI_WEIXIN_STATE_DIR` | path | `<gateway>/workspace/.state` under the service, `<project>/.state` from a checkout | Directory holding the token, lock, bridge socket, and listener log |
 | `TOPSAILAI_WEIXIN_BRIDGE_SOCKET` | path | `<state>/bridge.sock` | Unix socket the hooks use to reach the listener |
-| `TOPSAILAI_WEIXIN_TOKEN_PATH` | path | `<state>/credentials.json` | Stored iLink bot credentials |
+| `TOPSAILAI_WEIXIN_TOKEN_PATH` | path | `<gateway>/credentials.json` under the service, `<state>/credentials.json` from a checkout | Stored iLink bot credentials |
 | `TOPSAILAI_WEIXIN_LOG_PATH` | path | `<state>/listener.log` | Listener log file |
 | `TOPSAILAI_WEIXIN_LOG_MAX_BYTES` | int | `5242880` | Rotate the listener log at this size |
 | `TOPSAILAI_WEIXIN_LOG_BACKUPS` | int | `3` | Rotated listener logs kept |
@@ -30,7 +30,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_TIMEOUT_MS` | int | `15000` | HTTP timeout for iLink calls and hook bridge calls |
 | `TOPSAILAI_WEIXIN_ALLOWED_USERS` | csv | empty | Inbound `from_user_id` values allowed to drive the agent; empty accepts anyone. The first entry is also the single operator the mid-turn reply tool may address when no WeChat conversation is waiting, which is how a turn started from the ai_team input path, a cluster delivery or a scheduler task can still answer the operator. An empty value leaves no operator, so that fallback stays disabled and the reply is refused instead of guessing a recipient |
 | `TOPSAILAI_WEIXIN_CONTEXT_TOKENS` | bool | `1` | Persist conversation context tokens so replies continue after a listener restart; set to `0` to keep them in memory only |
-| `TOPSAILAI_WEIXIN_CONTEXT_TOKENS_PATH` | path | `<state>/context.tokens.json` | Owner-only bounded store for the persisted conversation context tokens |
+| `TOPSAILAI_WEIXIN_CONTEXT_TOKENS_PATH` | path | `<gateway>/context.tokens.json` under the service, `<state>/context.tokens.json` from a checkout | Owner-only bounded store for the persisted conversation context tokens |
 | `TOPSAILAI_WEIXIN_CONTEXT_TOKENS_MAX` | int | `200` | Maximum persisted conversation context tokens; the least recently used entry is dropped beyond this bound |
 | `TOPSAILAI_WEIXIN_QUEUE_MAX` | int | `100` | Pending inbound messages before new ones are dropped |
 | `TOPSAILAI_WEIXIN_PROGRESS` | bool | `1` | Send progress notices into the conversation |
@@ -53,7 +53,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 
 | Variable | Type | Default | Meaning |
 |---|---|---|---|
-| `TOPSAILAI_WEIXIN_WORKSPACE` | path | `<project>/workspace` | Folder the agent is launched in |
+| `TOPSAILAI_WEIXIN_WORKSPACE` | path | `<gateway>/workspace` under the service, `<project>/workspace` from a checkout | Folder the agent is launched in |
 | `TOPSAILAI_WEIXIN_AGENT_TARGET_PATH` | path | `<state>/agent.target.json` | Latest session record: session id alone while a launch is pending, plus agent PID and process generation once resolved |
 | `TOPSAILAI_WEIXIN_SESSION_HISTORY_PATH` | path | `<state>/agent.sessions.json` | Bounded record of the most recent sessions this bridge launched; kept in its own file because `agent.target.json` is deleted once its session is gone |
 | `TOPSAILAI_WEIXIN_SESSION_HISTORY_MAX` | int | `5` | How many recent sessions the history keeps; the oldest entry is dropped beyond this bound |
@@ -92,7 +92,7 @@ the project folder. Three paths are involved:
 
 | Path | Role |
 |---|---|
-| `<project>/workspace` | Agent working directory; holds the agent's own `.topsailai/settings.yaml` |
+| `<gateway>/workspace` | Agent working directory under the service; a symlink to the real workspace, which holds the agent's own `.topsailai/settings.yaml` |
 | `<project>` | Project folder; holds `listener/`, `hooks/`, `config/`, `deploy/` |
 | repository root | The git root that contains the project folder |
 
@@ -126,7 +126,10 @@ record that cannot name the exact process must not be used to stop anything.
 ## TopsailAI settings the service sets
 
 These belong to TopsailAI, not to this project. They are listed because the
-service file sets them and they change agent behavior.
+service exports them and they change agent behavior. They live in
+`config/weixin.env` (the gateway copy is sourced by the unit), not in the
+systemd unit, so an operator can change them without re-running the install
+script.
 
 | Variable | Value | Why |
 |---|---|---|
@@ -135,9 +138,13 @@ service file sets them and they change agent behavior.
 | `TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER` | `hooks/weixin_reply.py timeout=20` | Sends the agent's answer back to WeChat |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE` | `hooks/weixin_notice.py timeout=10` | Tells the operator which input the agent waits for |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES` | `hooks/weixin_notice.py timeout=10` | Tells the operator a yes/no confirmation is waiting |
+| `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION` | `hooks/weixin_notice.py timeout=10` | Tells the operator the agent is blocked on a decision |
 | `TOPSAILAI_PLUGIN_TOOLS` | `<project>/plugin_weixin` | Publishes the mid-turn reply tool; only `weixin_chat.py` enables itself, so the conversation-reading tools stay unregistered. The folder must not be named `tools`, because the loader imports a plugin root as a bare top-level package and `tools` resolves to TopsailAI's own package |
 | `TOPSAILAI_INTERACTIVE_MODE` | `1` in `.topsailai/settings.yaml` | Interactive mode is what makes the agent ask for input, and only that prompt triggers `BEFORE_INPUT_MESSAGE`; with `0` the operator is never told the agent is waiting |
 
+The systemd unit keeps only host plumbing: `HOME`, `PATH`,
+`DBUS_SESSION_BUS_ADDRESS` and `TOPSAILAI_CMD_ENV_KEYS`. Those are host-level
+values that must not be overridden by the sourced file.
 The project `settings.yaml` environment block overrides a value exported by the
 caller, so setting `TOPSAILAI_INTERACTIVE_MODE` there is what actually takes
 effect for agents launched in this workspace.
@@ -209,15 +216,13 @@ Each hook variable carries three parts in one value:
 
 ```text
 <absolute script path> timeout=<seconds> env_keys=<comma separated names>
+The value contains spaces, so it must stay quoted in `config/weixin.env`:
+
+```bash
+TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES="${TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES:-/path/hooks/weixin_notice.py timeout=10 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS}"
 ```
 
-The value contains spaces, so the unit file must quote it:
-
-```ini
-Environment="TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES=/path/hooks/weixin_notice.py timeout=10 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS"
-```
-
-An unquoted value is split by systemd into three variables, so the hook loses
-`env_keys` and cannot reach the bridge socket. The hook environment forwards only
-`HOME`, `PYTHONPATH`, `PATH`, `HOSTNAME`, `SHELL`, the names listed in `env_keys`,
-and `TOPSAILAI_INPUT_TIPS`, which TopsailAI always forwards itself.
+An unquoted value is split by the shell into three separate assignments, so the
+hook loses `env_keys` and cannot reach the bridge socket. The hook environment
+forwards only `HOME`, `PYTHONPATH`, `PATH`, `HOSTNAME`, `SHELL`, the names listed
+in `env_keys`, and `TOPSAILAI_INPUT_TIPS`, which TopsailAI always forwards itself.

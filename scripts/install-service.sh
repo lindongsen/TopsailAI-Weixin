@@ -53,13 +53,6 @@ RUN_USER="${SUDO_USER:-$(id -un)}"
 RUN_HOME="$(getent passwd "${RUN_USER}" | cut -d: -f6)"
 [ -n "${RUN_HOME}" ] || error_quit "cannot resolve the home directory of ${RUN_USER}"
 
-# Validate every path that the rendered unit will publish. This is intentionally
-# independent of login-shell files such as /etc/profile and /etc/profile.d: the
-# service must be fully described by its installed unit and project payload.
-"${PROJECT_DIR}/scripts/service-preflight.sh" \
-    "${PROJECT_DIR}" "${TOPSAILAI_BIN_DIR}" "${UV_BIN}" \
-    || error_quit "service runtime preflight failed"
-
 # --- Gateway directory ------------------------------------------------------
 #
 # Real configuration and credentials live outside the project tree, so a public
@@ -70,6 +63,10 @@ RUN_HOME="$(getent passwd "${RUN_USER}" | cut -d: -f6)"
 TOPSAILAI_HOME="${TOPSAILAI_HOME:-${RUN_HOME}/.topsailai}"
 [ -d "${TOPSAILAI_HOME}" ] || TOPSAILAI_HOME="/topsailai"
 GATEWAY_DIR="$(readlink -f "${TOPSAILAI_HOME}")/gateway/topsailai-weixin"
+ENV_FILE="${GATEWAY_DIR}/weixin.env"
+# The workspace the gateway link points at. The env file defaults its own
+# workspace to that link, so the link target must come from the operator or the
+# project default, never from the env file, or the link would point at itself.
 WORKSPACE_DIR="${TOPSAILAI_WEIXIN_WORKSPACE:-${PROJECT_DIR}/workspace}"
 STATE_DIR="${GATEWAY_DIR}/workspace/.state"
 
@@ -80,20 +77,30 @@ chmod 0700 "${GATEWAY_DIR}"
 # Seed the real config from the in-project template when it is absent, so a new
 # machine gets a working default. The template carries no real values; the
 # operator fills them in here, outside the repository.
-if [ ! -f "${GATEWAY_DIR}/weixin.env" ]; then
-    log "seeding ${GATEWAY_DIR}/weixin.env from the template"
-    cp "${PROJECT_DIR}/config/weixin.env" "${GATEWAY_DIR}/weixin.env"
+if [ ! -f "${ENV_FILE}" ]; then
+    log "seeding ${ENV_FILE} from the template"
+    cp "${PROJECT_DIR}/config/weixin.env" "${ENV_FILE}"
 fi
-chmod 0600 "${GATEWAY_DIR}/weixin.env"
+chmod 0600 "${ENV_FILE}"
 
 # The gateway entry is a convenience link so everything the service owns is
 # discoverable in one place. The real workspace stays where it is; turning it
 # into a symlink would mean moving live agent data for no gain.
+mkdir -p "${WORKSPACE_DIR}"
 if [ ! -e "${GATEWAY_DIR}/workspace" ]; then
     log "linking ${GATEWAY_DIR}/workspace -> ${WORKSPACE_DIR}"
     ln -s "${WORKSPACE_DIR}" "${GATEWAY_DIR}/workspace"
 fi
 mkdir -p "${STATE_DIR}"
+
+# Validate every path that the rendered unit will publish. This is intentionally
+# independent of login-shell files such as /etc/profile and /etc/profile.d: the
+# service must be fully described by its installed unit and project payload.
+# The env file is passed so the workspace and state paths it defines are the
+# ones validated, exactly as ExecStartPre receives it.
+"${PROJECT_DIR}/scripts/service-preflight.sh" \
+    "${PROJECT_DIR}" "${TOPSAILAI_BIN_DIR}" "${UV_BIN}" "${ENV_FILE}" \
+    || error_quit "service runtime preflight failed"
 
 # --- Login check ------------------------------------------------------------
 
@@ -112,7 +119,6 @@ log "installing ${UNIT_TARGET}"
 sed \
     -e "s|__PROJECT_DIR__|${PROJECT_DIR}|g" \
     -e "s|__GATEWAY_DIR__|${GATEWAY_DIR}|g" \
-    -e "s|__WORKSPACE_DIR__|${WORKSPACE_DIR}|g" \
     -e "s|__USER__|${RUN_USER}|g" \
     -e "s|__HOME__|${RUN_HOME}|g" \
     -e "s|__UV__|${UV_BIN}|g" \

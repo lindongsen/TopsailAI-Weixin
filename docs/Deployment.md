@@ -25,8 +25,8 @@ One host, one systemd unit, no inbound port, no database, no container.
 | Piece | Runs as | Started by |
 |---|---|---|
 | `listener/weixin_listener.py` | resident systemd service | `topsailai-weixin.service` |
-| `hooks/weixin_reply.py` | short-lived hook per final answer | TopsailAI, from the unit's environment |
-| `hooks/weixin_notice.py` | short-lived hook per input prompt | TopsailAI, from the unit's environment |
+| `hooks/weixin_reply.py` | short-lived hook per final answer | TopsailAI, from the listener's environment |
+| `hooks/weixin_notice.py` | short-lived hook per input prompt | TopsailAI, from the listener's environment |
 | TopsailAI agent | one headless agent session | the listener, through the public `topsailai` CLI |
 
 The listener is the only long-lived process. It owns the bot token and the
@@ -127,14 +127,17 @@ source tree.
 
 Edit `config/weixin.env`. Every value uses the `${VAR:-default}` form, so a value
 already exported in the environment wins over the file, and an empty file still
-starts.
+starts. The installer seeds the gateway copy
+(`{TOPSAILAI_HOME}/gateway/topsailai-weixin/weixin.env`) from this template when
+it is absent, so an edit made before the first install reaches the service. After
+that the gateway copy is the live file: edit it there, not in the template.
 
 The two values worth reviewing before the first start:
 
 | Variable | Default | What to do |
 |---|---|---|
 | `TOPSAILAI_WEIXIN_ALLOWED_USERS` | empty | set it to your own WeChat user id; an empty value accepts everyone |
-| `TOPSAILAI_WEIXIN_WORKSPACE` | `<project>/workspace` | change only if the agent should work in another folder |
+| `TOPSAILAI_WEIXIN_WORKSPACE` | `<gateway>/workspace` | change only if the agent should work in another folder |
 
 An empty allowlist accepts every user who messages the bot, so anyone who finds
 the bot can drive the agent. The value is the inbound `from_user_id`, which is
@@ -190,18 +193,25 @@ The script performs these actions and stops at the first failure:
 1. verifies systemd, `uv`, the `topsailai` CLI, the unit template, and root;
 2. resolves the real `uv` path and the directory holding `topsailai`, because a
    systemd service gets a minimal `PATH` that does not include the CLI;
-3. refuses to continue when `<state>/credentials.json` is missing, which means
-   step 3 was skipped;
-4. runs `uv sync`;
-5. substitutes the project path, the operator account, the home directory, the
-   `uv` path and the CLI directory into `deploy/topsailai-weixin.service`, and
-   writes the result to `/etc/systemd/system/topsailai-weixin.service`;
-6. runs `daemon-reload`; it enables the unit at boot only when no failover unit
+3. creates the gateway directory, seeds its `weixin.env` from
+   `config/weixin.env` when absent, and links `<gateway>/workspace` to the
+   workspace folder;
+4. runs `scripts/service-preflight.sh` with the gateway `weixin.env` as its
+   fourth argument, so the workspace and state paths that file defines are the
+   ones validated;
+5. refuses to continue when `<state>/credentials.json` is missing, which means
+   the login step was skipped;
+6. runs `uv sync`;
+7. substitutes the project path, the gateway path, the operator account, the
+   home directory, the `uv` path and the CLI directory into
+   `deploy/topsailai-weixin.service`, and writes the result to
+   `/etc/systemd/system/topsailai-weixin.service`;
+8. runs `daemon-reload`; it enables the unit at boot only when no failover unit
    is installed, and disables it otherwise;
-7. restarts the unit only when it was already running on this host, and leaves
+9. restarts the unit only when it was already running on this host, and leaves
    it stopped otherwise;
-8. waits up to 20 seconds for `<state>/bridge.sock` to appear, and reports the
-   journal command when it does.
+10. waits up to 20 seconds for `<state>/bridge.sock` to appear, and reports the
+    journal command when it does.
 
 The service account is the account that ran `sudo`, not necessarily root. The
 unit is restarted automatically if it crashes. Boot-time ownership belongs to
@@ -243,36 +253,52 @@ Follow the service log with:
 journalctl -u topsailai-weixin -f
 ```
 
-## What the unit sets, and why it must stay that way
+## What the unit sets, and what lives in weixin.env
 
-The unit is not just a command wrapper. Five environment values make the bridge
-work, and each one has a failure mode when removed.
+The unit is not just a command wrapper, but it is deliberately small. It keeps
+only the host plumbing that must not be overridden by a file:
+
+| Setting | Why it stays in the unit |
+|---|---|
+| `HOME` | the account's home directory, resolved at install time |
+| `PATH` | must include the TopsailAI CLI directory; a sourced file cannot be trusted to name it |
+| `DBUS_SESSION_BUS_ADDRESS` | host-level dbus guard for `glab` |
+| `TOPSAILAI_CMD_ENV_KEYS` | the exec_cmd whitelist escape hatch that forwards the dbus address |
+
+Everything else is in the gateway `weixin.env`, seeded from `config/weixin.env`
+and sourced by `ExecStart`. That includes the workspace and state paths and the
+agent-side TopsailAI settings, each with a failure mode when removed:
 
 | Setting | Effect when missing |
 |---|---|
+| `TOPSAILAI_WEIXIN_WORKSPACE` | the agent runs in the wrong folder, or preflight fails |
+| `TOPSAILAI_WEIXIN_STATE_DIR` | credentials, bridge socket and log land in the fallback directory |
 | `TOPSAILAI_INPUT_PIPE_ENABLED=1` | `topsailai runtime send` has no pipe to write through, so no message is delivered |
 | `TOPSAILAI_CHAT_MULTI_LINE=1` | the agent reads one line and silently truncates a multi-line WeChat message |
 | `TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER` | the answer never leaves the agent's terminal, so WeChat gets nothing |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE` | the operator cannot see which input the agent waits for |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES` | a yes/no confirmation is invisible, so the agent looks hung |
+| `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION` | a decision prompt is invisible, so an operator away from the terminal cannot answer |
+| `TOPSAILAI_PLUGIN_TOOLS` | the mid-turn reply tool is not published |
 
 Two rules about these values are easy to break and hard to diagnose.
 
 **Hook values must stay quoted.** Each hook value contains spaces:
 
-```ini
-Environment="TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER=<project>/hooks/weixin_reply.py timeout=20 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS"
+```bash
+TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER="${TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER:-<project>/hooks/weixin_reply.py timeout=20 env_keys=TOPSAILAI_WEIXIN_STATE_DIR,TOPSAILAI_WEIXIN_BRIDGE_SOCKET,TOPSAILAI_WEIXIN_TIMEOUT_MS}"
 ```
 
-An unquoted value is split by systemd into three separate variables. The hook
-then receives no `env_keys`, cannot reach the bridge socket, and the reply never
-arrives, with nothing in the log explaining why. `tests/unit/test_config_and_log.py`
-asserts that every hook line stays quoted and keeps its complete `env_keys`.
+An unquoted value is split by the shell into three separate assignments, so the
+hook loses `env_keys`, cannot reach the bridge socket, and the reply never
+arrives, with nothing in the log explaining why.
+`tests/unit/test_config_and_log.py` asserts that every hook line stays quoted and
+keeps its complete `env_keys`.
 
 **`config/weixin.env` must stay sourced by bash.** The unit runs:
 
 ```ini
-ExecStart=/bin/bash -c 'set -a; . <project>/config/weixin.env; set +a; exec <uv> run --quiet python listener/weixin_listener.py'
+ExecStart=/bin/bash -c 'PROJECT_DIR=<project> GATEWAY_DIR=<gateway>; set -a; . <gateway>/weixin.env; set +a; exec <uv> run --quiet python listener/weixin_listener.py'
 ```
 
 systemd's `EnvironmentFile` does not expand `${VAR:-default}`: it would pass the
@@ -280,10 +306,15 @@ literal text `${TOPSAILAI_WEIXIN_BASE_URL:-}` as the value, producing a garbage
 base URL and crashing the listener on startup. Keep the `${VAR:-default}` form
 and keep the bash wrapper; changing either one breaks the other.
 
-Because the unit exports `TOPSAILAI_WEIXIN_WORKSPACE` and
-`TOPSAILAI_WEIXIN_STATE_DIR` before sourcing the file, those two values come from
-the unit, not from `config/weixin.env`. Change them in the unit template and
-re-run the install script.
+`PROJECT_DIR` and `GATEWAY_DIR` are shell variables, not exported ones: the
+sourced file uses them to derive its defaults, and `set -a` only exports
+assignments made after it, so neither leaks into the listener's environment.
+Because the file is sourced from the gateway directory, its own location cannot
+tell it where the project tree is, which is why the unit passes `PROJECT_DIR`.
+
+`service-preflight.sh` runs before `ExecStart` and receives the same env file as
+its fourth argument, so it validates the workspace the listener will actually
+use rather than the template default.
 
 ### The vision tool is enabled in the workspace, not in the unit
 
@@ -466,13 +497,15 @@ getupdates cursor. The listener also holds an instance lock at
 
 | What changed | What to do |
 |---|---|
-| a value in `config/weixin.env` | edit the file, then `sudo systemctl restart topsailai-weixin` |
+| a value in `config/weixin.env` | edit the gateway `weixin.env`, then `sudo systemctl restart topsailai-weixin` |
 | the allowlist | same as above; the list is read once at startup |
-| the agent workspace or state directory | edit `deploy/topsailai-weixin.service`, then re-run `sudo ./scripts/install-service.sh` |
-| a hook timeout | edit the unit template, then re-run the install script |
+| the agent workspace or state directory | edit the gateway `weixin.env`, then restart |
+| a hook timeout | edit the gateway `weixin.env`, then restart |
+| `HOME`, `PATH`, the dbus guard | edit `deploy/topsailai-weixin.service`, then re-run `sudo ./scripts/install-service.sh` |
 
 The file is sourced at process start, so nothing takes effect until the service
-restarts.
+restarts. The gateway `weixin.env` is seeded from `config/weixin.env` only when
+it is absent, so a template change does not reach an existing host file.
 
 ### Upgrading
 
@@ -518,7 +551,7 @@ Remove `<project>/.state` only when the bot identity should be discarded.
 | agent never becomes ready | `topsailai workspace list -s <session> --json --include-runtime`; a missing row means the launch failed |
 | `ℹ️ Agent is not ready; the message remains queued.` | no listing row appeared within `TOPSAILAI_WEIXIN_PIPE_WAIT_S` |
 | `generation_mismatch` in the log | the recorded target was replaced; the stale record is dropped and a new agent is launched |
-| `systemctl show topsailai-weixin -p Environment` shows `timeout=` or `env_keys=` as separate variables | a hook value lost its quotes in the unit template |
+| `systemctl show topsailai-weixin -p Environment` shows `timeout=` or `env_keys=` as separate variables | a hook value lost its quotes in the gateway `weixin.env` |
 | `[Errno 2] No such file or directory: 'topsailai'` | the unit's `PATH` does not include the CLI directory; re-run the install script so it is resolved again |
 
 Readiness is judged from the workspace listing row, never from the runtime probe.
@@ -532,7 +565,7 @@ still succeeds. Do not treat that probe result as a failure.
   `TOPSAILAI_WEIXIN_ALLOWED_USERS` lets any stranger who finds the bot drive the
   agent. Keep at least one id in it.
 - **The bot is a conversation channel, not an assistant.** The service does export
-  `TOPSAILAI_PLUGIN_TOOLS=__PROJECT_DIR__/plugin_weixin`, so the folder is scanned,
+  `TOPSAILAI_PLUGIN_TOOLS=<project>/plugin_weixin` through `weixin.env`, so the folder is scanned,
   but `weixin_tool.py` keeps `FLAG_TOOL_ENABLED = False`. The agent therefore gets
   no `weixin_tool-send`, `weixin_tool-recent` or `weixin_tool-status` tool and
   cannot read or answer other people's conversations. The withheld capability comes
@@ -637,9 +670,9 @@ The output must list the file under the context sources:
   [file] <workspace>/MEMORY.md
 ```
 
-An empty context list means the file is in the wrong folder, or the unit's
-`TOPSAILAI_WEIXIN_WORKSPACE` points somewhere else. Check the unit value before
-moving files around.
+An empty context list means the file is in the wrong folder, or the gateway
+`weixin.env`'s `TOPSAILAI_WEIXIN_WORKSPACE` points somewhere else. Check that
+value before moving files around.
 
 ## Related documents
 

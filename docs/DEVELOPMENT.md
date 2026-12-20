@@ -28,14 +28,11 @@ Install the dependencies into a local virtual environment:
 uv sync
 ```
 
-Create the operator configuration from the template and fill in the values:
-
-```bash
-cp config/weixin.env.example config/weixin.env
-```
-
-The template documents every variable. The authoritative reference for the
-variables themselves is `Environment_Variables.md`.
+`config/weixin.env` is the operator configuration template. It documents every
+variable, and the authoritative reference for the variables themselves is
+`Environment_Variables.md`. The installed service does not read this file: it
+sources the gateway copy at `{TOPSAILAI_HOME}/gateway/topsailai-weixin/weixin.env`,
+which `scripts/install-service.sh` seeds from this template when it is absent.
 
 ## Build and test
 

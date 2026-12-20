@@ -183,12 +183,12 @@ def test_log_survives_unwritable_path(tmp_path):
     log.write("hello")
 
 
-def test_systemd_preserves_complete_hook_bindings():
-    """Quoted Environment values must keep hook options in one variable."""
+def test_weixin_env_keeps_complete_hook_bindings():
+    """Hook bindings live in weixin.env and keep every option in one value."""
     project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    unit_path = os.path.join(project_dir, "deploy", "topsailai-weixin.service")
-    with open(unit_path, "r", encoding="utf-8") as handle:
-        unit = handle.read()
+    env_path = os.path.join(project_dir, "config", "weixin.env")
+    with open(env_path, "r", encoding="utf-8") as handle:
+        env_file = handle.read()
 
     expected_keys = (
         "TOPSAILAI_WEIXIN_STATE_DIR,"
@@ -196,20 +196,87 @@ def test_systemd_preserves_complete_hook_bindings():
         "TOPSAILAI_WEIXIN_TIMEOUT_MS"
     )
     assert (
-        'Environment="TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER='
-        '__PROJECT_DIR__/hooks/weixin_reply.py timeout=20 env_keys='
-        f'{expected_keys}"'
-    ) in unit
+        'TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER="${TOPSAILAI_HOOK_SCRIPTS_'
+        'POST_FINAL_ANSWER:-${_weixin_project_dir}/hooks/weixin_reply.py '
+        f'timeout=20 env_keys={expected_keys}}}"'
+    ) in env_file
     assert (
-        'Environment="TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE='
-        '__PROJECT_DIR__/hooks/weixin_notice.py timeout=10 env_keys='
-        f'{expected_keys}"'
-    ) in unit
+        'TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE="${TOPSAILAI_HOOK_SCRIPTS_'
+        'BEFORE_INPUT_MESSAGE:-${_weixin_project_dir}/hooks/weixin_notice.py '
+        f'timeout=10 env_keys={expected_keys}}}"'
+    ) in env_file
     assert (
-        'Environment="TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES='
-        '__PROJECT_DIR__/hooks/weixin_notice.py timeout=10 env_keys='
-        f'{expected_keys}"'
-    ) in unit
+        'TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES="${TOPSAILAI_HOOK_SCRIPTS_'
+        'BEFORE_INPUT_YES:-${_weixin_project_dir}/hooks/weixin_notice.py '
+        f'timeout=10 env_keys={expected_keys}}}"'
+    ) in env_file
+    assert (
+        'TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION="${TOPSAILAI_HOOK_SCRIPTS_'
+        'BEFORE_INPUT_DECISION:-${_weixin_project_dir}/hooks/weixin_notice.py '
+        f'timeout=10 env_keys={expected_keys}}}"'
+    ) in env_file
+
+
+def test_systemd_unit_keeps_only_host_environment():
+    """The unit keeps host plumbing; agent settings live in weixin.env."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    unit_path = os.path.join(project_dir, "deploy", "topsailai-weixin.service")
+    with open(unit_path, "r", encoding="utf-8") as handle:
+        unit = handle.read()
+
+    for moved in (
+        "TOPSAILAI_WEIXIN_WORKSPACE",
+        "TOPSAILAI_WEIXIN_STATE_DIR",
+        "TOPSAILAI_WEIXIN_TOKEN_PATH",
+        "TOPSAILAI_WEIXIN_CONTEXT_TOKENS_PATH",
+        "TOPSAILAI_INPUT_PIPE_ENABLED",
+        "TOPSAILAI_CHAT_MULTI_LINE",
+        "TOPSAILAI_HOOK_SCRIPTS_POST_FINAL_ANSWER",
+        "TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE",
+        "TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES",
+        "TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION",
+        "TOPSAILAI_PLUGIN_TOOLS",
+    ):
+        assert f"Environment={moved}=" not in unit, (
+            f"{moved} must live in config/weixin.env, not the systemd unit"
+        )
+
+    for host_value in (
+        "Environment=HOME=__HOME__",
+        "Environment=PATH=__TOPSAILAI_BIN_DIR__:",
+        "Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-bus-socket",
+        "Environment=TOPSAILAI_CMD_ENV_KEYS=DBUS_SESSION_BUS_ADDRESS",
+    ):
+        assert host_value in unit, f"host setting missing from the unit: {host_value}"
+
+
+def test_preflight_sources_the_env_file_before_validating_workspace():
+    """Preflight must read the workspace from the env file, not the template."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    preflight_path = os.path.join(project_dir, "scripts", "service-preflight.sh")
+    with open(preflight_path, "r", encoding="utf-8") as handle:
+        preflight = handle.read()
+
+    assert 'ENV_FILE="${4:-}"' in preflight
+    assert '. "${ENV_FILE}"' in preflight
+    assert preflight.index('. "${ENV_FILE}"') < preflight.index(
+        'WORKSPACE_DIR="${TOPSAILAI_WEIXIN_WORKSPACE:-${PROJECT_DIR}/workspace}"'
+    )
+
+
+def test_installer_passes_the_gateway_env_file_to_preflight():
+    """The installer validates the same env file ExecStartPre receives."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    installer_path = os.path.join(project_dir, "scripts", "install-service.sh")
+    with open(installer_path, "r", encoding="utf-8") as handle:
+        installer = handle.read()
+
+    assert 'ENV_FILE="${GATEWAY_DIR}/weixin.env"' in installer
+    assert '"${PROJECT_DIR}" "${TOPSAILAI_BIN_DIR}" "${UV_BIN}" "${ENV_FILE}"' in installer
+    assert installer.index('ENV_FILE="${GATEWAY_DIR}/weixin.env"') < installer.index(
+        '"${PROJECT_DIR}" "${TOPSAILAI_BIN_DIR}" "${UV_BIN}" "${ENV_FILE}"'
+    )
+    assert "__WORKSPACE_DIR__" not in installer
 
 
 def test_operator_user_is_the_first_allowlisted_user(monkeypatch):
