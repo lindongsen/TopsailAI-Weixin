@@ -4,11 +4,12 @@ Email: lin_dongsen@126.com
 Created: 2026-11-25
 Purpose: Shared client for the local weixin bridge socket.
 
-Two tool modules talk to the same bridge: weixin_tool.py exposes the operator-facing
-send/recent/status actions, and weixin_chat.py exposes the mid-turn reply the
-agent uses while a task is still running. Both need the same socket resolution,
-the same timeout handling and the same failure wording, so that logic lives here
-once instead of being copied into each module.
+Three tool modules talk to the same bridge: weixin_tool.py exposes the
+operator-facing send/recent/status actions, weixin_chat.py exposes the mid-turn
+reply the agent uses while a task is still running, and weixin_media_tool.py
+exposes the recipient-less media send. All of them need the same socket
+resolution, the same timeout handling and the same failure wording, so that
+logic lives here once instead of being copied into each module.
 
 This module deliberately exports no TOOLS variable. The plugin loader scans
 direct child modules for TOOLS and skips the ones without it, so this file is
@@ -122,6 +123,39 @@ def send_media(
         {
             "action": "send_media",
             "to": to,
+            "media_path": media_path,
+            "kind": kind,
+            "fallback_as_file": fallback_as_file,
+        },
+        config,
+    )
+
+
+def send_media_now(
+    media_path: str,
+    kind: str,
+    config: BridgeConfig,
+    fallback_as_file: bool = True,
+) -> dict:
+    """Request one recipient-less media send through the local bridge.
+
+    The bridge resolves the recipient itself: the conversation currently
+    recorded as waiting, or the single configured operator when the turn was
+    started from a channel that never reached WeChat. The request therefore
+    carries no recipient, so the caller cannot address anyone else.
+
+    Args:
+        media_path (str): Absolute local source path.
+        kind (str): One of image, video, voice, or file.
+        config (BridgeConfig): Resolved bridge location and timeout.
+        fallback_as_file (bool): Enable the default file fallback for every media kind.
+
+    Returns:
+        dict: The decoded bridge reply.
+    """
+    return call_bridge(
+        {
+            "action": "send_media_now",
             "media_path": media_path,
             "kind": kind,
             "fallback_as_file": fallback_as_file,

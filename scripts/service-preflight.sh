@@ -94,5 +94,6 @@ require_file "${PROJECT_DIR}/listener/weixin_listener.py"
 require_file "${PROJECT_DIR}/plugin_weixin/weixin_tool.py"
 require_file "${PROJECT_DIR}/plugin_weixin/weixin_bridge.py"
 require_file "${PROJECT_DIR}/plugin_weixin/weixin_chat.py"
+require_file "${PROJECT_DIR}/plugin_weixin/weixin_media_tool.py"
 
 printf '%s\n' "[weixin-preflight] runtime resources are complete"

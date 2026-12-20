@@ -372,11 +372,15 @@ Two hard limits come from WeChat, not from this project:
 
 ### Sending images, video, voice, and files
 
-The optional `weixin_tool-send_media` action sends one local file to a WeChat
-conversation that has already messaged the bot. It requires the recipient id
-returned by `weixin_tool-recent`, an absolute source path, and one kind:
-`image`, `video`, `voice`, or `file`. WeChat currently accepts outbound bot
-voice items but does not render them in clients.
+The `weixin_media_tool-send_media` action sends one local file to the WeChat
+conversation the agent is answering. It takes an absolute source path and one
+kind: `image`, `video`, `voice`, or `file`. It carries no recipient parameter:
+the bridge addresses the conversation currently recorded as waiting, or the
+configured operator when the turn was started from a channel that never reached
+WeChat, and it never consumes the pending marker. The recipient-bearing
+`weixin_tool-send_media` action stays disabled with the rest of `weixin_tool.py`.
+WeChat currently accepts outbound bot voice items but does not render them in
+clients.
 
 The listener does not accept arbitrary host paths. The resolved source must stay
 below one of the comma-separated roots in
@@ -568,8 +572,10 @@ still succeeds. Do not treat that probe result as a failure.
   `TOPSAILAI_PLUGIN_TOOLS=<project>/plugin_weixin` through `weixin.env`, so the folder is scanned,
   but `weixin_tool.py` keeps `FLAG_TOOL_ENABLED = False`. The agent therefore gets
   no `weixin_tool-send`, `weixin_tool-recent` or `weixin_tool-status` tool and
-  cannot read or answer other people's conversations. The withheld capability comes
-  from that flag, not from the folder being unpublished.
+  cannot read or answer other people's conversations. Only `weixin_chat.py` and
+  `weixin_media_tool.py` enable themselves, and both address only the waiting
+  conversation or the configured operator, never an arbitrary recipient. The
+  withheld capability comes from that flag, not from the folder being unpublished.
 - **Credentials are local files.** `credentials.json` is mode `0600` inside a
   `0700` directory, and the bridge socket is mode `0600`. Both live under the
   state directory, which is the only place the listener writes.

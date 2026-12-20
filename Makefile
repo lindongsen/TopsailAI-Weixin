@@ -82,7 +82,8 @@ PAYLOAD_HOOKS := \
 PAYLOAD_TOOLS := \
 	plugin_weixin/weixin_tool.py \
 	plugin_weixin/weixin_bridge.py \
-	plugin_weixin/weixin_chat.py
+	plugin_weixin/weixin_chat.py \
+	plugin_weixin/weixin_media_tool.py
 
 PAYLOAD_SCRIPTS := \
 	scripts/attach.sh \

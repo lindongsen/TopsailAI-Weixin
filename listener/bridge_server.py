@@ -247,6 +247,8 @@ class BridgeServer:
             return await self._action_send(request)
         if action == "send_media":
             return await self._action_send_media(request)
+        if action == "send_media_now":
+            return await self._action_send_media_now(request)
         if action == "reply_pending":
             return await self._action_reply_pending(request)
         if action == "reply_agent":
@@ -349,37 +351,59 @@ class BridgeServer:
             raise ValueError(f"{kind} media exceeds the {limit} byte cap")
         return resolved
 
-    async def _action_send_media(self, request: dict[str, Any]) -> dict[str, Any]:
-        """Validate and send one image, video, voice message, or file."""
-        user_id = request.get("to")
+    def _parse_media_request(
+        self, request: dict[str, Any]
+    ) -> tuple[tuple[str, str, bool] | None, dict[str, Any] | None]:
+        """Validate the media parameters shared by both media actions.
+
+        Both the recipient-bearing send and the recipient-less mid-turn send
+        accept the same path, kind, and fallback arguments, so the rules live
+        here once instead of being copied into each action.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            tuple: The validated (media_path, kind, fallback_as_file) triple and
+                None, or None and the refusal reply when a parameter is invalid.
+        """
         media_path = request.get("media_path")
         kind = request.get("kind")
         fallback_as_file = request.get("fallback_as_file", True)
-        if not isinstance(user_id, str) or not user_id.strip():
-            return {"ok": False, "error": "parameter 'to' must be a non-empty string"}
         if not isinstance(media_path, str) or not media_path.strip():
-            return {
+            return None, {
                 "ok": False,
                 "error": "parameter 'media_path' must be a non-empty string",
             }
         if not isinstance(kind, str) or kind not in MEDIA_KINDS:
-            return {
+            return None, {
                 "ok": False,
                 "error": "parameter 'kind' must be image, video, voice, or file",
             }
         if not isinstance(fallback_as_file, bool):
-            return {
+            return None, {
                 "ok": False,
                 "error": "parameter 'fallback_as_file' must be a boolean",
             }
         if kind == "voice" and not fallback_as_file:
-            return {
+            return None, {
                 "ok": False,
                 "error": (
                     "native WeChat bot voice messages are not rendered; set "
                     "fallback_as_file=true to convert the audio to MP3 and send it as a file"
                 ),
             }
+        return (media_path.strip(), kind, fallback_as_file), None
+
+    async def _action_send_media(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Validate and send one image, video, voice message, or file."""
+        user_id = request.get("to")
+        if not isinstance(user_id, str) or not user_id.strip():
+            return {"ok": False, "error": "parameter 'to' must be a non-empty string"}
+        parsed, refusal = self._parse_media_request(request)
+        if refusal is not None:
+            return refusal
+        media_path, kind, fallback_as_file = parsed
         user_id = user_id.strip()
         if not self._state.context_token_for(user_id):
             return {
@@ -392,7 +416,7 @@ class BridgeServer:
         if self._send_media is None:
             return {"ok": False, "error": "media sending is not configured"}
         try:
-            path = self._validate_media_path(media_path.strip(), kind)
+            path = self._validate_media_path(media_path, kind)
             await self._send_media(user_id, str(path), kind, fallback_as_file)
         except ValueError as error:
             return {"ok": False, "error": str(error)}
@@ -402,6 +426,66 @@ class BridgeServer:
             )
             return {"ok": False, "error": f"media send failed: {error}"}
         return {"ok": True}
+
+    async def _action_send_media_now(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Send one media item to the waiting conversation, keeping the marker.
+
+        The agent calls this through the media tool while a task is running. It
+        carries no recipient: WeChat requires a per-conversation context token
+        supplied by an inbound message, and the agent must not be able to
+        message anyone else. The recipient is the conversation currently
+        recorded as waiting, or the single configured operator when the turn
+        was started from a channel that never reached WeChat, exactly as the
+        mid-turn reply resolves it.
+
+        The marker is peeked rather than consumed, so the final answer still
+        has a recipient when the turn ends.
+
+        Args:
+            request (dict[str, Any]): The decoded request.
+
+        Returns:
+            dict[str, Any]: Whether the media was sent, and to whom.
+        """
+        parsed, refusal = self._parse_media_request(request)
+        if refusal is not None:
+            return refusal
+        media_path, kind, fallback_as_file = parsed
+
+        user_id = self._state.peek_pending_reply()
+        if not user_id:
+            # No WeChat conversation is waiting, so this turn was started from
+            # another channel. The configured operator is the only recipient the
+            # bridge may address without a marker; an empty value keeps the
+            # refusal instead of guessing someone.
+            user_id = self._operator_user
+        if not user_id:
+            return {"ok": True, "sent": False, "reason": "no pending weixin reply"}
+
+        if not self._state.context_token_for(user_id):
+            return {
+                "ok": True,
+                "sent": False,
+                "reason": f"no context token for {user_id}",
+            }
+
+        if self._send_media is None:
+            return {"ok": False, "error": "media sending is not configured"}
+        try:
+            path = self._validate_media_path(media_path, kind)
+            await self._send_media(user_id, str(path), kind, fallback_as_file)
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+        except Exception as error:
+            self._state.set_error(
+                f"media send failed: {type(error).__name__}: {error}"
+            )
+            return {
+                "ok": False,
+                "error": f"media send failed: {error}",
+                "to": user_id,
+            }
+        return {"ok": True, "sent": True, "to": user_id}
 
     async def _action_reply_pending(self, request: dict[str, Any]) -> dict[str, Any]:
         """Send text to the conversation that is waiting for a reply.

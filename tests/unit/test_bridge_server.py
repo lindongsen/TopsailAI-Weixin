@@ -2262,3 +2262,348 @@ def test_send_media_voice_rejects_disabled_file_fallback(tmp_path):
     assert reply["ok"] is False
     assert "not rendered" in reply["error"]
     assert recorder.calls == []
+
+
+def test_send_media_now_sends_to_the_waiting_conversation(tmp_path):
+    """A recipient-less media send reaches the waiting conversation."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media-now.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.mark_pending_reply("user-a")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply == {"ok": True, "sent": True, "to": "user-a"}
+    assert recorder.calls == [("user-a", str(media.resolve()), "image", True)]
+    # The marker survives, so the final answer still has a recipient.
+    assert shared.peek_pending_reply() == "user-a"
+
+
+def test_send_media_now_falls_back_to_the_configured_operator(tmp_path):
+    """A turn started outside WeChat must still reach the operator."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media-operator.sock")
+    shared = state.ListenerState()
+    shared.remember_context("operator-a", "ctx-1")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+        operator_user="operator-a",
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply == {"ok": True, "sent": True, "to": "operator-a"}
+    assert recorder.calls == [("operator-a", str(media.resolve()), "image", True)]
+
+
+def test_send_media_now_prefers_the_waiting_conversation_over_the_operator(tmp_path):
+    """A real WeChat turn must answer the person who asked, not the operator."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media-prefer.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.remember_context("operator-a", "ctx-2")
+    shared.mark_pending_reply("user-a")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+        operator_user="operator-a",
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["sent"] is True
+    assert reply["to"] == "user-a"
+    assert recorder.calls == [("user-a", str(media.resolve()), "image", True)]
+    assert shared.peek_pending_reply() == "user-a"
+
+
+def test_send_media_now_without_operator_refuses(tmp_path):
+    """No marker and no configured operator must send nothing."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media-refuse.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply == {
+        "ok": True,
+        "sent": False,
+        "reason": "no pending weixin reply",
+    }
+    assert recorder.calls == []
+
+
+def test_send_media_now_fallback_still_requires_a_context_token(tmp_path):
+    """The fallback must not bypass the per-conversation context token."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media-token.sock")
+    shared = state.ListenerState()
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+        operator_user="operator-a",
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply == {
+        "ok": True,
+        "sent": False,
+        "reason": "no context token for operator-a",
+    }
+    assert recorder.calls == []
+
+
+def test_send_media_now_rejects_path_escape_before_callback(tmp_path):
+    """A source outside the approved root must never reach media transport."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    outside = tmp_path / "private.jpg"
+    outside.write_bytes(b"private")
+    socket_path = str(tmp_path / "bridge-media-escape.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.mark_pending_reply("user-a")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(outside),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "outside" in reply["error"]
+    assert recorder.calls == []
+
+
+def test_send_media_now_rejects_invalid_kind_and_disabled_voice_fallback(tmp_path):
+    """Kind and voice-fallback gates run before any recipient lookup."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "message.ogg"
+    media.write_bytes(b"audio")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.mark_pending_reply("user-a")
+    recorder = MediaRecorder()
+    server = bridge_server.BridgeServer(
+        str(tmp_path / "unused.sock"),
+        shared,
+        Recorder(),
+        send_media=recorder,
+        outbound_media_dirs=(str(root),),
+    )
+
+    bad_kind = _run(
+        server._action_send_media_now(
+            {"media_path": str(media), "kind": "audio"}
+        )
+    )
+    assert bad_kind["ok"] is False
+    assert "kind" in bad_kind["error"]
+
+    voice = _run(
+        server._action_send_media_now(
+            {
+                "media_path": str(media),
+                "kind": "voice",
+                "fallback_as_file": False,
+            }
+        )
+    )
+    assert voice["ok"] is False
+    assert "not rendered" in voice["error"]
+    assert recorder.calls == []
+
+
+def test_send_media_now_reports_transport_failure(tmp_path):
+    """A transport failure is reported with the recipient, never as success."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    socket_path = str(tmp_path / "bridge-media-fail.sock")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.mark_pending_reply("user-a")
+    server = bridge_server.BridgeServer(
+        socket_path,
+        shared,
+        Recorder(),
+        send_media=MediaRecorder(fail=True),
+        outbound_media_dirs=(str(root),),
+    )
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {
+                    "action": "send_media_now",
+                    "media_path": str(media),
+                    "kind": "image",
+                },
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "media send failed" in reply["error"]
+    assert reply["to"] == "user-a"
+    assert shared.peek_pending_reply() == "user-a"
+
+
+def test_send_media_now_without_media_transport_is_an_error(tmp_path):
+    """A bridge built without a media callback must say so, not claim success."""
+    root = tmp_path / "approved"
+    root.mkdir()
+    media = root / "photo.jpg"
+    media.write_bytes(b"jpeg")
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.mark_pending_reply("user-a")
+    server = bridge_server.BridgeServer(
+        str(tmp_path / "unused.sock"),
+        shared,
+        Recorder(),
+        outbound_media_dirs=(str(root),),
+    )
+
+    reply = _run(
+        server._action_send_media_now(
+            {"media_path": str(media), "kind": "image"}
+        )
+    )
+    assert reply["ok"] is False
+    assert "not configured" in reply["error"]

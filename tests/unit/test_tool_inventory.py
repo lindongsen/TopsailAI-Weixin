@@ -57,11 +57,16 @@ _AC_TOOL_CONFIGURED = bool(AC_TOOL_PLUGIN_DIR)
 _ENV_SKIP_REASON = "TOOL_GUARD_ENV_PATH is not set; team env file is host configuration"
 
 # Tool modules that must exist in the weixin tools directory.
-REQUIRED_WEIXIN_TOOL_MODULES = ["weixin_chat.py", "weixin_tool.py"]
+REQUIRED_WEIXIN_TOOL_MODULES = [
+    "weixin_chat.py",
+    "weixin_media_tool.py",
+    "weixin_tool.py",
+]
 
 # Tool names that must be discoverable from the weixin tools directory.
 REQUIRED_WEIXIN_TOOL_NAMES = [
     "weixin_chat-reply",
+    "weixin_media_tool-send_media",
     "weixin_tool-send",
     "weixin_tool-recent",
     "weixin_tool-status",

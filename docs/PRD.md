@@ -118,6 +118,10 @@ Must have.
 - Given the mid-turn reply tool is registered, then it exposes no recipient parameter and cannot address any conversation other than the waiting one or the configured operator.
 - Given a mid-turn reply is delivered, then the pending conversation marker is not consumed, so the final answer is still delivered when the turn ends.
 - Given a turn was started from a channel that never reached WeChat and no conversation is waiting, then the mid-turn reply reaches the configured operator instead of being refused.
+- Given a WeChat conversation is waiting, when the agent calls the media-send tool, then the media is delivered to that conversation and the pending marker is not consumed.
+- Given no WeChat conversation is waiting and an operator is configured, when the agent calls the media-send tool, then the media is delivered to that operator.
+- Given no WeChat conversation is waiting and no operator is configured, when the agent calls the media-send tool, then nothing is sent and the tool reports that no conversation is waiting.
+- Given the media-send tool is registered, then it exposes no recipient parameter and cannot address any conversation other than the waiting one or the configured operator.
 - Given the listener restarts after a conversation context token was observed, when the agent replies to that operator before another inbound message arrives, then the persisted token is restored and the reply can proceed.
 - Given the context-token store is missing, malformed, disabled, or unwritable, when the listener starts or handles a message, then it continues operating and records the persistence failure without claiming that a token was restored.
 - Given persisted context tokens exceed the configured bound, then only the most recently used entries are retained and the store cannot grow without limit.

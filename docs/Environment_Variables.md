@@ -139,7 +139,7 @@ script.
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_MESSAGE` | `hooks/weixin_notice.py timeout=10` | Tells the operator which input the agent waits for |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_YES` | `hooks/weixin_notice.py timeout=10` | Tells the operator a yes/no confirmation is waiting |
 | `TOPSAILAI_HOOK_SCRIPTS_BEFORE_INPUT_DECISION` | `hooks/weixin_notice.py timeout=10` | Tells the operator the agent is blocked on a decision |
-| `TOPSAILAI_PLUGIN_TOOLS` | `<project>/plugin_weixin` | Publishes the mid-turn reply tool; only `weixin_chat.py` enables itself, so the conversation-reading tools stay unregistered. The folder must not be named `tools`, because the loader imports a plugin root as a bare top-level package and `tools` resolves to TopsailAI's own package |
+| `TOPSAILAI_PLUGIN_TOOLS` | `<project>/plugin_weixin` | Publishes the mid-turn reply tool and the media-send tool; only `weixin_chat.py` and `weixin_media_tool.py` enable themselves, so the conversation-reading tools stay unregistered. The folder must not be named `tools`, because the loader imports a plugin root as a bare top-level package and `tools` resolves to TopsailAI's own package |
 | `TOPSAILAI_INTERACTIVE_MODE` | `1` in `.topsailai/settings.yaml` | Interactive mode is what makes the agent ask for input, and only that prompt triggers `BEFORE_INPUT_MESSAGE`; with `0` the operator is never told the agent is waiting |
 
 The systemd unit keeps only host plumbing: `HOME`, `PATH`,
