@@ -77,7 +77,8 @@ PAYLOAD_LISTENER := \
 
 PAYLOAD_HOOKS := \
 	hooks/weixin_notice.py \
-	hooks/weixin_reply.py
+	hooks/weixin_reply.py \
+	hooks/weixin_tool_notify.py
 
 PAYLOAD_TOOLS := \
 	plugin_weixin/weixin_tool.py \

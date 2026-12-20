@@ -226,3 +226,33 @@ An unquoted value is split by the shell into three separate assignments, so the
 hook loses `env_keys` and cannot reach the bridge socket. The hook environment
 forwards only `HOME`, `PYTHONPATH`, `PATH`, `HOSTNAME`, `SHELL`, the names listed
 in `env_keys`, and `TOPSAILAI_INPUT_TIPS`, which TopsailAI always forwards itself.
+
+### Tool-call WeChat notification
+
+`hooks/weixin_tool_notify.py` is a Hook Point Module, not a Script: it is
+pointed at by `TOPSAILAI_HOOK_POINTS` and receives the tool-execute payload
+directly, so it needs no `env_keys` forwarding. It sends one English WeChat
+message for the mutating actions of two tools:
+
+- `ai_team_tool-operate_task_pool`: `submit`, `btw`, `cancel` notify after the
+  call; `wait` notifies BEFORE the call, because wait blocks for a long time.
+  `status`, `detail` and `list_members` never notify.
+- `ac_tool-execute_ac_command`: `start`, `stop`, `btw`, `send` notify after the
+  call. Read-only commands never notify.
+
+The message carries metadata only (tool name, action, member or task id,
+endpoint and resource); task text and message text are never forwarded.
+
+Enable it by adding the Module to the two tool-execute points in the agent
+environment:
+
+```bash
+TOPSAILAI_HOOK_POINTS='{"hook__aibase__before__tool_execute":{"modules":["/opt/topsailai-weixin/hooks/weixin_tool_notify.py"]},"hook__aibase__after__tool_execute":{"modules":["/opt/topsailai-weixin/hooks/weixin_tool_notify.py"]}}'
+```
+
+The recipient is the first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, or
+`TOPSAILAI_WEIXIN_NOTIFY_RECIPIENT` when set. The bridge socket comes from
+`TOPSAILAI_WEIXIN_STATE_DIR` or `TOPSAILAI_WEIXIN_BRIDGE_SOCKET`, and the
+bridge timeout is capped at 3000 ms so the Hook Point's five second aggregate
+deadline is not consumed. `TOPSAILAI_HOOK_POINTS` is read once at agent
+startup, so a running session must be restarted to pick up the change.
