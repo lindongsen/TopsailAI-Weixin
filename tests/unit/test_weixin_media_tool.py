@@ -102,13 +102,10 @@ def test_tool_info_matches_registry():
     info = weixin_media_tool.TOOLS_INFO["send_media"]["function"]
     assert info["name"] == "weixin_media_tool-send_media"
     assert info["description"]
-    assert list(info["parameters"]["properties"]) == [
-        "media_path",
-        "kind",
-        "fallback_as_file",
-    ]
+    assert list(info["parameters"]["properties"]) == ["media_path", "kind"]
     assert info["parameters"]["required"] == ["media_path", "kind"]
     assert "to" not in info["parameters"]["properties"]
+    assert "fallback_as_file" not in info["parameters"]["properties"]
 
 
 def test_tool_is_enabled_without_an_allowlist():
@@ -138,14 +135,14 @@ def test_send_media_sends_to_the_waiting_conversation(bridge_factory):
     assert "to" not in bridge.requests[0]
 
 
-def test_send_media_can_disable_file_fallback(bridge_factory):
-    """The caller may turn fallback off; the bridge decides what that means."""
+def test_send_media_always_enables_file_fallback(bridge_factory):
+    """The tool has no fallback switch; the bridge parameter stays the opt-out."""
     bridge = bridge_factory({"ok": True, "sent": True, "to": "user-a"})
-    result = weixin_media_tool.send_media(
-        "/approved/clip.mp4", "video", fallback_as_file=False
-    )
+    result = weixin_media_tool.send_media("/approved/clip.mp4", "video")
     assert result == "ok"
-    assert bridge.requests[0]["fallback_as_file"] is False
+    assert bridge.requests[0]["fallback_as_file"] is True
+    with pytest.raises(TypeError):
+        weixin_media_tool.send_media("/approved/clip.mp4", "video", False)
 
 
 def test_send_media_reports_when_nothing_is_waiting(bridge_factory):
@@ -170,9 +167,6 @@ def test_send_media_rejects_invalid_arguments_before_bridge(bridge_factory):
     assert weixin_media_tool.send_media("   ", "image").startswith("error:")
     assert weixin_media_tool.send_media(None, "image").startswith("error:")
     assert weixin_media_tool.send_media("/approved/a.jpg", "audio").startswith(
-        "error:"
-    )
-    assert weixin_media_tool.send_media("/approved/a.jpg", "image", "yes").startswith(
         "error:"
     )
     assert bridge.requests == []

@@ -34,14 +34,12 @@ except ImportError:  # Loaded as a top-level module, as the unit tests do.
 MEDIA_KINDS = ("image", "video", "voice", "file")
 
 
-def send_media(
-    media_path: str, kind: str, fallback_as_file: bool = True
-) -> str:
+def send_media(media_path: str, kind: str) -> str:
     """Send one local image, video, voice message, or file through WeChat.
 
     Use this to deliver a file the task produced, such as a screenshot, a
     rendered video, or a report. The source must be an absolute path inside a
-    directory approved by the listener. File fallback defaults on: voice is
+    directory approved by the listener. File fallback is always on: voice is
     converted to MP3 and sent as a file, while image and video retry their
     unchanged source as a file after an observable native-send failure.
 
@@ -54,8 +52,6 @@ def send_media(
     Args:
         media_path (str): Absolute path to the local source file.
         kind (str): One of image, video, voice, or file.
-        fallback_as_file (bool): Enable file fallback for every media kind.
-            Defaults to true.
 
     Returns:
         str: "ok" when WeChat accepted the message, "not sent: <reason>" when
@@ -66,8 +62,6 @@ def send_media(
         return "error: parameter 'media_path' must be a non-empty absolute path"
     if not isinstance(kind, str) or kind not in MEDIA_KINDS:
         return "error: parameter 'kind' must be image, video, voice, or file"
-    if not isinstance(fallback_as_file, bool):
-        return "error: parameter 'fallback_as_file' must be a boolean"
 
     config = weixin_bridge.load_config()
     try:
@@ -75,7 +69,7 @@ def send_media(
             media_path.strip(),
             kind,
             config,
-            fallback_as_file=fallback_as_file,
+            fallback_as_file=True,
         )
     except Exception as error:
         return weixin_bridge.describe_failure(error, config)
@@ -105,7 +99,7 @@ TOOLS_INFO = {
                 "waiting WeChat conversation right now, without ending the "
                 "current turn. Use it when the operator should see a file the "
                 "task produced. The path must be absolute and inside an "
-                "approved directory. File fallback defaults on: voice becomes "
+                "approved directory. File fallback is always on: voice becomes "
                 "an MP3 file, and failed native image or video sends retry the "
                 "unchanged source as a file. It reaches the conversation that "
                 "is currently waiting, or the configured operator when the "
@@ -123,15 +117,6 @@ TOOLS_INFO = {
                         "type": "string",
                         "enum": ["image", "video", "voice", "file"],
                         "description": "How WeChat should render the media.",
-                    },
-                    "fallback_as_file": {
-                        "type": "boolean",
-                        "default": True,
-                        "description": (
-                            "Enable default file fallback for all kinds. "
-                            "Voice is converted to MP3; image and video keep "
-                            "their source bytes when fallback is needed."
-                        ),
                     },
                 },
                 "required": ["media_path", "kind"],
