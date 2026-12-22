@@ -248,7 +248,12 @@ message for the mutating actions of two tools:
   call. Read-only commands never notify.
 
 The message carries metadata only (tool name, action, member or task id,
-endpoint and resource); task text and message text are never forwarded.
+endpoint and resource); message text is never forwarded. One exception is the
+launch task of an `ac start`: the operator cannot otherwise tell which task was
+launched, so a bounded one-line summary (at most 80 characters, whitespace
+collapsed) is included and the full task body is still never forwarded. The
+compatibility resource positional of `start` is never printed, because the CLI
+ignores it and the word `ignored` reads like the command was ignored.
 
 Enable it by adding the Module to the two tool-execute points in the agent
 environment:

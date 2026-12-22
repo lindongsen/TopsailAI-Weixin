@@ -21,9 +21,14 @@ message for the mutating actions of two tools:
   never notifies.
 
 The message carries metadata only: the tool name, the action, the member or
-task id, and the endpoint and resource of an ac command. Task text and message
-text are never copied into WeChat, because the hook payload is bounded and
-masked for audit, not for forwarding, and a task body can be long or private.
+task id, and the endpoint and resource of an ac command. Message text is never
+copied into WeChat, because the hook payload is bounded and masked for audit,
+not for forwarding. One exception is the launch task of an ac start: the
+operator cannot otherwise tell which task was launched, so a bounded one-line
+summary (at most TASK_SUMMARY_CHARS characters, whitespace collapsed) is
+included, and the full task body is still never forwarded. The compatibility
+resource positional of start is never printed, because the CLI ignores it and
+the word "ignored" reads like the command was ignored.
 
 A Module (not a Script) is the right form here: it receives the payload
 directly as keyword arguments and runs in the agent process, so it reads the
@@ -62,6 +67,12 @@ DEFAULT_TIMEOUT_MS = 15000
 MAX_TIMEOUT_MS = 3000
 MAX_TEXT_CHARS = 8000
 TRUNCATION_MARKER = "\n[tool notice truncated for WeChat]"
+
+# A launch task is summarized on one line so the operator can tell which task
+# was started. The full body is never forwarded, and the summary is bounded so
+# a long task cannot dominate the message.
+TASK_SUMMARY_CHARS = 80
+TASK_SUMMARY_ELLIPSIS = "..."
 
 TASK_POOL_TOOL = "ai_team_tool-operate_task_pool"
 AC_TOOL = "ac_tool-execute_ac_command"
@@ -177,6 +188,35 @@ def _ac_command(argv: list) -> str:
     return ""
 
 
+def _ac_command_index(argv: list, command: str) -> int:
+    """Return the index of the command word, skipping option values.
+
+    A plain list.index would also match a command word that happens to be an
+    option value, such as a task text of "start", so the walk skips option
+    values the same way _ac_command does.
+
+    Args:
+        argv (list): The ac argv list.
+        command (str): The command word to find.
+
+    Returns:
+        int: The 0-based index, or -1 when the command word is absent.
+    """
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg in AC_VALUE_OPTIONS:
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        if arg.strip().lower() == command:
+            return index
+        index += 1
+    return -1
+
+
 def _ac_positionals(argv: list, command: str) -> list:
     """Return the positional values that follow one ac command.
 
@@ -187,10 +227,10 @@ def _ac_positionals(argv: list, command: str) -> list:
     Returns:
         list: Positional values, excluding option values.
     """
-    try:
-        index = argv.index(command) + 1
-    except ValueError:
+    index = _ac_command_index(argv, command)
+    if index < 0:
         return []
+    index += 1
     positionals = []
     while index < len(argv):
         arg = argv[index]
@@ -313,6 +353,144 @@ def _task_pool_summary(action: str, values: dict) -> str:
     return action
 
 
+def _ac_options(argv: list, command: str) -> dict:
+    """Return the option values that follow one ac command.
+
+    The walk skips option values the same way _ac_command does, so a task text
+    that happens to contain "--folder" is never read as an option.
+
+    Args:
+        argv (list): The ac argv list.
+        command (str): The command word to start after.
+
+    Returns:
+        dict: Option name to its value, for the options that carry one.
+    """
+    index = _ac_command_index(argv, command)
+    if index < 0:
+        return {}
+    index += 1
+    options = {}
+    while index < len(argv):
+        arg = argv[index]
+        if arg in AC_VALUE_OPTIONS:
+            if index + 1 < len(argv):
+                options[arg] = argv[index + 1]
+            index += 2
+            continue
+        if arg.startswith("-"):
+            index += 1
+            continue
+        index += 1
+    return options
+
+
+def _one_line(text: str) -> str:
+    """Collapse every whitespace run in a field to a single space.
+
+    This mirrors listener/chat_format.py::one_line. The Module is stdlib-only
+    and does not import the listener package, so the rule is restated here
+    rather than imported: a task body can contain newlines, and a field may
+    never introduce a line of its own into the message.
+
+    Args:
+        text (str): The raw field value.
+
+    Returns:
+        str: The value on one line, with runs of whitespace collapsed.
+    """
+    return " ".join(text.split())
+
+
+def _short_folder(path: str) -> str:
+    """Reduce a folder path to its last two components.
+
+    This mirrors listener/chat_format.py::short_workspace, for the same reason:
+    a full absolute path wraps on a phone, and the trailing components are what
+    identify the project. The leading marker keeps it obvious that the path was
+    shortened rather than being the whole path.
+
+    Args:
+        path (str): The folder path from the argv.
+
+    Returns:
+        str: The shortened path, or an empty string when none was given.
+    """
+    if not path:
+        return ""
+    parts = [part for part in path.split("/") if part]
+    if len(parts) <= 2:
+        return path
+    return ".../" + "/".join(parts[-2:])
+
+
+def _task_summary(text: str) -> str:
+    """Return a bounded one-line summary of a launch task.
+
+    The full task body is never forwarded: it can be long or private. A short
+    summary is enough for the operator to tell which task was launched.
+
+    Args:
+        text (str): The raw task text.
+
+    Returns:
+        str: The summary, or an empty string when there is no task text.
+    """
+    collapsed = _one_line(text)
+    if not collapsed:
+        return ""
+    if len(collapsed) <= TASK_SUMMARY_CHARS:
+        return collapsed
+    keep = TASK_SUMMARY_CHARS - len(TASK_SUMMARY_ELLIPSIS)
+    return collapsed[:keep].rstrip() + TASK_SUMMARY_ELLIPSIS
+
+
+def _start_summary(argv: list, positionals: list) -> str:
+    """Return the summary of one ac start, naming what it launches.
+
+    The second positional of start is a compatibility resource identifier the
+    CLI ignores, so it is never printed: the word "ignored" reads like the
+    command was ignored. What identifies the launch is the endpoint, the folder,
+    the launch profile, and a bounded summary of the task. The facts are laid
+    out as a short block, the same shape listener/cluster_list.py uses, because
+    one line of them wraps into unreadable fragments on a phone.
+
+    Args:
+        argv (list): The ac argv list.
+        positionals (list): The positional values that follow start.
+
+    Returns:
+        str: A short English summary, possibly spanning a few lines.
+    """
+    options = _ac_options(argv, "start")
+    header = "start"
+    if positionals:
+        header += " " + positionals[0]
+
+    detail = []
+    folder = _short_folder(options.get("--folder", ""))
+    if folder:
+        detail.append(folder)
+    profile = options.get("--profile", "")
+    if profile:
+        detail.append(f"profile {profile}")
+
+    lines = [header]
+    if detail:
+        lines.append("   " + " · ".join(detail))
+
+    task = options.get("--task", "")
+    if not task and len(positionals) >= 3:
+        task = positionals[2]
+    if task == "-":
+        lines.append("   task from stdin")
+    else:
+        summary = _task_summary(task)
+        if summary:
+            lines.append(f"   task: {summary}")
+    return "\n".join(lines)
+
+
 def _ac_summary(command: str, argv: list) -> str:
     """Return the metadata-only summary of one ac command.
 
@@ -324,6 +502,8 @@ def _ac_summary(command: str, argv: list) -> str:
         str: A short English summary.
     """
     positionals = _ac_positionals(argv, command)
+    if command == "start":
+        return _start_summary(argv, positionals)
     parts = [command]
     if len(positionals) >= 1:
         parts.append(positionals[0])

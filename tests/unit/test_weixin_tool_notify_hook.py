@@ -100,7 +100,6 @@ def test_task_pool_btw_and_cancel_notify_after(hook):
 
 def test_ac_mutating_commands_notify_after(hook):
     for argv, expected in (
-        (["start", "ac.topsail", "res_abc"], "ac start ac.topsail res_abc"),
         (["stop", "ac.topsail", "res_abc"], "ac stop ac.topsail res_abc"),
         (["btw", "ac.topsail", "res_abc", "hello world"], "ac btw ac.topsail res_abc"),
         (["send", "ac.topsail", "res_abc", "hello world"], "ac send ac.topsail res_abc"),
@@ -110,6 +109,66 @@ def test_ac_mutating_commands_notify_after(hook):
         text = hook.build_notice(payload)
         assert expected in text
         assert "hello world" not in text
+
+
+def test_ac_start_names_the_launch_not_the_placeholder(hook):
+    """The start notice names folder, profile and task, never the placeholder.
+
+    The second positional of start is a compatibility resource identifier the
+    CLI ignores, so printing it made the notice read like the command was
+    ignored and hid every parameter that identifies the launch.
+    """
+    payload = _ac([
+        "start", "ac.topsail", "ignored",
+        "--profile", "res_5e008617bdff66ddb4a97da1741921de",
+        "--profile-revision", "topsailai-launch-v1",
+        "--folder", "/opt/git/ai/lindongsen/work/workspace",
+        "--task", "optimize the tool call notice",
+        "--yes",
+    ])
+    payload["duration_sec"] = 0.1
+    text = hook.build_notice(payload)
+    assert "ac start ac.topsail" in text
+    assert "ignored" not in text
+    assert ".../work/workspace" in text
+    assert "profile res_5e008617bdff66ddb4a97da1741921de" in text
+    assert "task: optimize the tool call notice" in text
+    assert "topsailai-launch-v1" not in text
+
+
+def test_ac_start_task_from_stdin_is_named(hook):
+    payload = _ac([
+        "start", "ac.topsail", "ignored",
+        "--profile", "res_x", "--folder", "/a/b", "--task", "-", "--yes",
+    ])
+    payload["duration_sec"] = 0.1
+    text = hook.build_notice(payload)
+    assert "task from stdin" in text
+
+
+def test_ac_start_task_summary_is_bounded_and_one_line(hook):
+    payload = _ac([
+        "start", "ac.topsail", "ignored",
+        "--profile", "res_x", "--folder", "/a/b",
+        "--task", "line one\nline two " + "x" * 200, "--yes",
+    ])
+    payload["duration_sec"] = 0.1
+    text = hook.build_notice(payload)
+    task_line = [line for line in text.splitlines() if "task:" in line][0]
+    summary = task_line.split("task:", 1)[1].strip()
+    assert len(summary) <= hook.TASK_SUMMARY_CHARS
+    assert summary.endswith(hook.TASK_SUMMARY_ELLIPSIS)
+    assert "line one line two" in summary
+
+
+def test_ac_start_without_task_omits_the_task_line(hook):
+    payload = _ac([
+        "start", "ac.topsail", "ignored",
+        "--profile", "res_x", "--folder", "/a/b", "--yes",
+    ])
+    payload["duration_sec"] = 0.1
+    text = hook.build_notice(payload)
+    assert "task" not in text
 
 
 def test_ac_read_only_commands_stay_silent(hook):
@@ -130,7 +189,7 @@ def test_ac_read_only_commands_stay_silent(hook):
 def test_ac_command_skips_global_option_values(hook):
     payload = _ac(["--json", "start", "ac.topsail", "res_abc"])
     payload["duration_sec"] = 0.1
-    assert "ac start ac.topsail res_abc" in hook.build_notice(payload)
+    assert "ac start ac.topsail" in hook.build_notice(payload)
 
 
 def test_ac_argv_accepts_json_string(hook):
@@ -283,3 +342,32 @@ def test_control_wait_notifies_before_and_not_after(hook):
     after["duration_sec"] = 1.0
     assert before != ""
     assert hook.build_notice(after) == ""
+
+
+def test_control_start_notice_reports_the_launch_parameters(hook, monkeypatch):
+    """Control test: fails when the start summary reverts to the argv prefix.
+
+    The old summary printed the first three argv tokens, so the placeholder
+    "ignored" was the only thing the operator saw and every parameter that
+    identifies the launch was dropped. Restoring that behaviour must fail here.
+    """
+    payload = _ac([
+        "start", "ac.topsail", "ignored",
+        "--profile", "res_x", "--folder", "/opt/git/ai/lindongsen/work/workspace",
+        "--task", "optimize the tool call notice", "--yes",
+    ])
+    payload["duration_sec"] = 0.1
+    text = hook.build_notice(payload)
+    assert "ignored" not in text
+    assert ".../work/workspace" in text
+    assert "task: optimize the tool call notice" in text
+
+    def old_summary(command, argv):
+        positionals = hook._ac_positionals(argv, command)
+        parts = [command] + positionals[:2]
+        return " ".join(parts)
+
+    monkeypatch.setattr(hook, "_ac_summary", old_summary)
+    reverted = hook.build_notice(payload)
+    assert "ignored" in reverted
+    assert ".../work/workspace" not in reverted
