@@ -40,6 +40,10 @@ DEFAULT_CONTEXT_TOKENS_MAX = 200
 DEFAULT_CONTEXT_TOKENS_ENABLED = True
 DEFAULT_QUEUE_MAX = 100
 DEFAULT_PROGRESS_ENABLED = True
+# The two per-message receipts (received / delivered) are sent at most once per
+# conversation inside this window, so a burst of messages from the operator does
+# not flood the chat. The default is five minutes; zero disables the throttle.
+DEFAULT_RECEIPT_WINDOW_S = 300.0
 # The Agent Cluster CLI is NOT on the service PATH: the systemd unit runs with
 # a minimal PATH that holds only the topsailai CLI directory, while the binary
 # lives elsewhere. A bare name would fail under systemd, so the absolute path is
@@ -115,6 +119,9 @@ class ListenerConfig:
     graceful_wait_s: float = DEFAULT_GRACEFUL_WAIT_S
     queue_max: int = DEFAULT_QUEUE_MAX
     progress_enabled: bool = DEFAULT_PROGRESS_ENABLED
+    # Seconds during which a receipt already sent to a conversation is not sent
+    # again. Zero disables the throttle, so every receipt is sent as before.
+    receipt_window_s: float = DEFAULT_RECEIPT_WINDOW_S
     media_dir: str = ""
     outbound_media_dirs: tuple[str, ...] = ()
     message_index_path: str = ""
@@ -223,6 +230,29 @@ def _read_float(name: str, default: float) -> float:
     except ValueError:
         return default
     return value if value > 0 else default
+
+
+def _read_non_negative_float(name: str, default: float) -> float:
+    """Read a float that may be zero from the environment.
+
+    A zero value is meaningful for a window that can be switched off, so this
+    reader accepts it instead of falling back to the default.
+
+    Args:
+        name (str): Environment variable name.
+        default (float): Value used when unset or invalid.
+
+    Returns:
+        float: The resolved value.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value >= 0 else default
 
 
 def _read_int(name: str, default: int) -> int:
@@ -450,6 +480,9 @@ def load_config() -> ListenerConfig:
         queue_max=_read_int("TOPSAILAI_WEIXIN_QUEUE_MAX", DEFAULT_QUEUE_MAX),
         progress_enabled=_read_bool(
             "TOPSAILAI_WEIXIN_PROGRESS", DEFAULT_PROGRESS_ENABLED
+        ),
+        receipt_window_s=_read_non_negative_float(
+            "TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S", DEFAULT_RECEIPT_WINDOW_S
         ),
         short_message_guard=_read_bool(
             "TOPSAILAI_WEIXIN_SHORT_MESSAGE_GUARD", DEFAULT_SHORT_MESSAGE_GUARD

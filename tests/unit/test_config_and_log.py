@@ -347,3 +347,44 @@ def test_outbound_media_dirs_are_absolute_deduplicated_paths(monkeypatch, tmp_pa
         str(first.resolve()),
         str(second.resolve()),
     )
+
+
+def test_receipt_window_defaults_to_five_minutes(monkeypatch):
+    """The receipt throttle is on by default, with a five-minute window."""
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S", raising=False)
+    resolved = config.load_config()
+    assert resolved.receipt_window_s == config.DEFAULT_RECEIPT_WINDOW_S
+    assert config.DEFAULT_RECEIPT_WINDOW_S == 300.0
+
+
+def test_receipt_window_is_configurable(monkeypatch):
+    """The operator can change the window without touching code."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S", "45")
+    resolved = config.load_config()
+    assert resolved.receipt_window_s == 45.0
+
+
+def test_receipt_window_accepts_zero_to_disable(monkeypatch):
+    """Zero is meaningful: it disables the throttle instead of falling back."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S", "0")
+    resolved = config.load_config()
+    assert resolved.receipt_window_s == 0.0
+
+
+def test_receipt_window_falls_back_when_invalid(monkeypatch):
+    """A negative or non-numeric window falls back to the default."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S", "-5")
+    assert config.load_config().receipt_window_s == config.DEFAULT_RECEIPT_WINDOW_S
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S", "not-a-number")
+    assert config.load_config().receipt_window_s == config.DEFAULT_RECEIPT_WINDOW_S
+
+
+def test_weixin_env_template_declares_the_receipt_window():
+    """The template carries the key with its default, so operators can find it."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    env_path = os.path.join(project_dir, "config", "weixin.env")
+    with open(env_path, "r", encoding="utf-8") as handle:
+        env_file = handle.read()
+    assert (
+        'TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S="${TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S:-300}"'
+    ) in env_file

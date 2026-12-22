@@ -44,3 +44,9 @@ Feature: Inbound delivery
     When the operator sends the text "hello there"
     Then the agent receives exactly "hello there"
     And no status message is sent
+
+  Scenario: A burst of messages sends the receipts once
+    Given the bridge is running
+    When the operator sends two messages in a row
+    Then the agent receives both messages
+    And the two per-message receipts are sent once

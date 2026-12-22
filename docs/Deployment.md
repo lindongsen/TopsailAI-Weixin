@@ -442,6 +442,12 @@ keeps it distinguishable from the agent's own answer.
 Set `TOPSAILAI_WEIXIN_PROGRESS=0` in `config/weixin.env` and restart the service
 to keep the conversation quiet.
 
+The two per-message receipts (`Message received.` and `Message delivered to the
+agent.`) are sent at most once per conversation inside
+`TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S` seconds (default 300), so a burst of messages
+from the operator does not flood the chat. Every other status line is still sent.
+Set the window to `0` to disable the throttle and send every receipt as before.
+
 ### Status Symbols
 
 The leading symbol of a status line must convey the actual status, so the

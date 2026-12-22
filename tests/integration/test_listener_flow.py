@@ -583,3 +583,95 @@ def test_progress_can_be_disabled(tmp_path):
             await runner.cleanup()
 
     asyncio.run(scenario())
+
+
+def test_two_messages_in_a_row_send_the_receipts_once(tmp_path):
+    """A burst of messages must not repeat the two per-message receipts.
+
+    The operator sends two messages inside the default window. Both reach the
+    agent, but the two receipts are sent once, so the chat is not flooded.
+    """
+    fake = FakeIlink()
+    fake._pending = [
+        {
+            "message_id": 1,
+            "from_user_id": HUMAN_USER_ID,
+            "to_user_id": BOT_USER_ID,
+            "client_id": "c1",
+            "create_time_ms": 1700000000000,
+            "message_type": 1,
+            "message_state": 2,
+            "context_token": "ctx-human",
+            "item_list": [{"type": 1, "text_item": {"text": "first message"}}],
+        },
+        {
+            "message_id": 2,
+            "from_user_id": HUMAN_USER_ID,
+            "to_user_id": BOT_USER_ID,
+            "client_id": "c2",
+            "create_time_ms": 1700000001000,
+            "message_type": 1,
+            "message_state": 2,
+            "context_token": "ctx-human",
+            "item_list": [{"type": 1, "text_item": {"text": "second message"}}],
+        },
+    ]
+    fifo_path = str(tmp_path / "sess.3200.session.pipe")
+    os.mkfifo(fifo_path)
+
+    resolved = listener_config.ListenerConfig(
+        state_dir=str(tmp_path),
+        socket_path=str(tmp_path / "bridge.sock"),
+        token_path=str(tmp_path / "credentials.json"),
+        pipe_wait_s=3.0,
+        log_path=str(tmp_path / "listener.log"),
+        log_max_bytes=1024 * 1024,
+        log_backups=2,
+        allowed_users=(),
+        base_url="",
+    )
+
+    from rotating_log import RotatingLog
+
+    log = RotatingLog(resolved.log_path, resolved.log_max_bytes, resolved.log_backups)
+
+    async def scenario():
+        runner = web.AppRunner(_build_app(fake))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        base_url = f"http://127.0.0.1:{port}"
+
+        _write_credentials(resolved.token_path, base_url)
+        resolved.base_url = base_url
+
+        supervisor = _fifo_agent(fifo_path, 3200)
+        listener = Listener(resolved, log, supervisor)
+        task = asyncio.create_task(listener.run())
+
+        try:
+            payload = await asyncio.to_thread(_read_fifo, fifo_path, 5.0)
+            assert b"first message\nEOF\n" in payload, payload
+            assert b"second message\nEOF\n" in payload, payload
+
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if _sent_texts(fake, "✅ Message delivered to the agent."):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)
+
+            texts = _all_sent_texts(fake)
+            assert texts.count("ℹ️ Message received.") == 1, texts
+            assert texts.count("✅ Message delivered to the agent.") == 1, texts
+        finally:
+            listener.request_stop()
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+            await runner.cleanup()
+
+    asyncio.run(scenario())

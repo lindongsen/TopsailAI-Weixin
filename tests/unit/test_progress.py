@@ -19,9 +19,12 @@ import asyncio
 import pytest
 
 from progress import (
+    DEFAULT_RECEIPT_WINDOW_S,
     ERROR_PREFIX,
     MAX_PENDING_REPORTS,
+    MAX_RECEIPT_KEYS,
     PROGRESS_PREFIX,
+    RECEIPT_TEXTS,
     STATUS_PREFIX,
     SUCCESS_PREFIX,
     ProgressReporter,
@@ -162,7 +165,7 @@ def test_informational_events_use_info_symbol():
 def test_reporter_sends_queued_messages_in_order():
     """Status messages reach WeChat in the order the stages happened."""
     sender = RecordingSender()
-    reporter = ProgressReporter(sender, RecordingLog())
+    reporter = ProgressReporter(sender, RecordingLog(), receipt_window_s=0)
 
     async def scenario():
         reporter.start()
@@ -215,7 +218,7 @@ def test_reporter_survives_a_failed_status_message():
     """A failed status message is logged, never raised into the caller."""
     log = RecordingLog()
     sender = RecordingSender(fail_for={"✅ Message delivered to the agent."})
-    reporter = ProgressReporter(sender, log)
+    reporter = ProgressReporter(sender, log, receipt_window_s=0)
 
     async def scenario():
         reporter.start()
@@ -272,3 +275,171 @@ def test_reporter_stops_sending_after_stop():
     asyncio.run(scenario())
 
     assert sender.sent == []
+
+
+def test_receipt_is_sent_once_inside_the_window():
+    """A burst of messages must not repeat the same receipt."""
+    sender = RecordingSender()
+    now = [1000.0]
+    reporter = ProgressReporter(
+        sender, RecordingLog(), receipt_window_s=300.0, clock=lambda: now[0]
+    )
+
+    async def scenario():
+        reporter.start()
+        reporter.notify("user-a", format_stage("received"))
+        reporter.notify("user-a", format_stage("agent_starting"))
+        reporter.notify("user-a", format_stage("received"))
+        reporter.notify("user-a", format_stage("delivered"))
+        reporter.notify("user-a", format_stage("agent_starting"))
+        reporter.notify("user-a", format_stage("delivered"))
+        await asyncio.sleep(0.2)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+
+    # A non-receipt line sits between the two receipts, so the pre-existing
+    # consecutive-duplicate rule cannot mask the throttle: only the window can
+    # drop the second receipt.
+    assert sender.sent == [
+        ("user-a", format_stage("received")),
+        ("user-a", format_stage("agent_starting")),
+        ("user-a", format_stage("delivered")),
+        ("user-a", format_stage("agent_starting")),
+    ]
+
+
+def test_receipt_is_sent_again_after_the_window():
+    """Once the window has passed, the receipt is sent again."""
+    sender = RecordingSender()
+    now = [1000.0]
+    reporter = ProgressReporter(
+        sender, RecordingLog(), receipt_window_s=300.0, clock=lambda: now[0]
+    )
+
+    async def scenario():
+        reporter.start()
+        reporter.notify("user-a", format_stage("received"))
+        await asyncio.sleep(0.1)
+        now[0] += 301.0
+        reporter.notify("user-a", format_stage("received"))
+        await asyncio.sleep(0.2)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+
+    assert sender.sent == [
+        ("user-a", format_stage("received")),
+        ("user-a", format_stage("received")),
+    ]
+
+
+def test_other_status_lines_are_never_throttled():
+    """Only the two receipts are throttled; every other line keeps its meaning."""
+    sender = RecordingSender()
+    now = [1000.0]
+    reporter = ProgressReporter(
+        sender, RecordingLog(), receipt_window_s=300.0, clock=lambda: now[0]
+    )
+
+    async def scenario():
+        reporter.start()
+        reporter.notify("user-a", format_stage("agent_starting"))
+        reporter.notify("user-a", format_stage("delivered"))
+        reporter.notify("user-a", format_stage("agent_starting"))
+        await asyncio.sleep(0.2)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+
+    assert sender.sent == [
+        ("user-a", format_stage("agent_starting")),
+        ("user-a", format_stage("delivered")),
+        ("user-a", format_stage("agent_starting")),
+    ]
+
+def test_zero_window_disables_the_throttle():
+    """A window of zero sends every receipt, as before the throttle existed."""
+    sender = RecordingSender()
+    reporter = ProgressReporter(sender, RecordingLog(), receipt_window_s=0)
+
+    async def scenario():
+        reporter.start()
+        reporter.notify("user-a", format_stage("received"))
+        reporter.notify("user-a", format_stage("agent_starting"))
+        reporter.notify("user-a", format_stage("received"))
+        await asyncio.sleep(0.2)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+
+    assert sender.sent == [
+        ("user-a", format_stage("received")),
+        ("user-a", format_stage("agent_starting")),
+        ("user-a", format_stage("received")),
+    ]
+
+
+
+def test_throttle_is_per_conversation():
+    """One conversation's burst must not silence another conversation."""
+    sender = RecordingSender()
+    now = [1000.0]
+    reporter = ProgressReporter(
+        sender, RecordingLog(), receipt_window_s=300.0, clock=lambda: now[0]
+    )
+
+    async def scenario():
+        reporter.start()
+        reporter.notify("user-a", format_stage("received"))
+        reporter.notify("user-a", format_stage("agent_starting"))
+        reporter.notify("user-a", format_stage("received"))
+        reporter.notify("user-b", format_stage("received"))
+        await asyncio.sleep(0.2)
+        await reporter.stop()
+
+    asyncio.run(scenario())
+
+    # The second user-a receipt is separated by another line, so only the
+    # window can drop it; user-b's receipt proves the key includes the
+    # conversation.
+    assert sender.sent == [
+        ("user-a", format_stage("received")),
+        ("user-a", format_stage("agent_starting")),
+        ("user-b", format_stage("received")),
+    ]
+
+
+def test_receipt_map_is_bounded():
+    """Many conversations inside one window must not grow the map without limit."""
+    reporter = ProgressReporter(
+        RecordingSender(),
+        RecordingLog(),
+        receipt_window_s=300.0,
+        clock=lambda: 1000.0,
+    )
+
+    for index in range(MAX_RECEIPT_KEYS + 25):
+        reporter.notify(f"user-{index}", format_stage("received"))
+
+    assert len(reporter._receipt_sent_at) == MAX_RECEIPT_KEYS
+
+
+def test_control_receipt_throttle_is_wired_into_the_listener():
+    """Control test: fails when the throttle is removed from the listener.
+
+    The behaviour tests above construct the reporter directly, so they would
+    still pass if the listener stopped passing the configured window. This test
+    pins the wiring and the default, so removing the throttle fails the suite.
+    """
+    import os
+
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    listener_path = os.path.join(project_dir, "listener", "weixin_listener.py")
+    with open(listener_path, "r", encoding="utf-8") as handle:
+        source = handle.read()
+
+    assert "receipt_window_s=config.receipt_window_s" in source
+    assert DEFAULT_RECEIPT_WINDOW_S == 300.0
+    assert format_stage("received") in RECEIPT_TEXTS
+    assert format_stage("delivered") in RECEIPT_TEXTS

@@ -164,6 +164,7 @@ class Listener:
             send=self._send_text,
             log=log,
             enabled=config.progress_enabled,
+            receipt_window_s=config.receipt_window_s,
         )
         # History is created before the agent so the agent can record every
         # launch it adopts. It is kept on the listener as well, because `/sessions`

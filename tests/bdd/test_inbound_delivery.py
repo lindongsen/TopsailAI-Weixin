@@ -194,3 +194,38 @@ async def _settle():
     """Give the listener a few poll cycles to finish handling a message."""
     for _ in range(20):
         await asyncio.sleep(0.02)
+
+
+@when("the operator sends two messages in a row")
+def operator_sends_two_in_a_row(harness):
+    """Deliver two plain text messages back to back from the operator.
+
+    The second message is sent after the first one was delivered, so the two
+    receipts are not adjacent in the queue. That keeps the pre-existing
+    consecutive-duplicate rule from masking the throttle: only the window can
+    suppress the second receipt.
+    """
+    harness.send_raw(text_message("first message", user=HUMAN, message_id=1))
+    harness.wait_until(
+        lambda: harness.agent.delivered, "the agent to receive the first message"
+    )
+    harness.send_raw(text_message("second message", user=HUMAN, message_id=2))
+
+
+@then("the agent receives both messages")
+def agent_receives_both(harness):
+    """Assert both messages reached the agent despite the throttled receipts."""
+    harness.wait_until(
+        lambda: len(harness.agent.delivered) >= 2,
+        "the agent to receive both messages",
+    )
+    assert harness.agent.delivered == ["first message", "second message"]
+
+
+@then("the two per-message receipts are sent once")
+def receipts_sent_once(harness):
+    """Assert each receipt reached WeChat exactly once for the burst."""
+    harness.run(_settle())
+    texts = harness.sent_texts()
+    assert texts.count("ℹ️ Message received.") == 1, texts
+    assert texts.count("✅ Message delivered to the agent.") == 1, texts

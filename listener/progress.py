@@ -18,9 +18,15 @@ Two rules keep this safe:
 '''
 
 import asyncio
+import time
 from collections import deque
 
 MAX_PENDING_REPORTS = 50
+
+# The two per-message receipts. The operator sends several messages in a row,
+# so these two lines are the ones that flood the conversation; every other
+# status line reports a distinct event and is never suppressed.
+DEFAULT_RECEIPT_WINDOW_S = 300.0
 
 # Leading symbols convey the actual status of each message.
 # Human's rule, 2026-12-17: rejected/failed/error messages use ❌, not ℹ️.
@@ -121,20 +127,47 @@ def format_stage(event: str, detail: str = "") -> str:
     return f"{prefix}{template}"
 
 
+# The rendered texts of the two per-message receipts. They are matched by text
+# because the reporter receives already-rendered lines; every other status line
+# reports a distinct event and is never throttled.
+RECEIPT_TEXTS = frozenset(
+    (format_stage("received"), format_stage("delivered"))
+)
+
+# Hard bound on the throttle map, so a long-running listener cannot grow it
+# without limit even if many conversations appear inside one window.
+MAX_RECEIPT_KEYS = 200
+
+
 class ProgressReporter:
     """Send bounded, ordered status messages to WeChat conversations."""
 
-    def __init__(self, send, log, enabled: bool = True) -> None:
+    def __init__(
+        self,
+        send,
+        log,
+        enabled: bool = True,
+        receipt_window_s: float = DEFAULT_RECEIPT_WINDOW_S,
+        clock=None,
+    ) -> None:
         """Store the send callback and create the bounded queue.
 
         Args:
             send: Coroutine taking (user_id, text) that delivers one message.
             log: Bounded log sink exposing write(text).
             enabled (bool): When False, every report is dropped silently.
+            receipt_window_s (float): Seconds during which a receipt already
+                sent to a conversation is not sent again. Zero disables the
+                throttle, so every receipt is sent as before.
+            clock (callable, optional): Monotonic time source, injectable so a
+                test can advance the window without sleeping.
         """
         self._send = send
         self._log = log
         self._enabled = enabled
+        self._receipt_window_s = receipt_window_s
+        self._clock = clock or time.monotonic
+        self._receipt_sent_at = {}
         self._queue = deque()
         self._event = asyncio.Event()
         self._task = None
@@ -165,7 +198,10 @@ class ProgressReporter:
 
         A repeated message for the same conversation is skipped when it is
         already the newest queued item, so a busy agent does not produce a wall
-        of identical lines.
+        of identical lines. The two per-message receipts are additionally
+        throttled: once one has been sent to a conversation, the same receipt
+        is not sent again until the configured window has passed, so a burst of
+        messages from the operator does not flood the chat.
 
         Args:
             user_id (str): The WeChat conversation to report to.
@@ -177,12 +213,53 @@ class ProgressReporter:
             return
         if self._queue and self._queue[-1] == (user_id, text):
             return
+        if self._receipt_suppressed(user_id, text):
+            return
         if len(self._queue) >= MAX_PENDING_REPORTS:
             # Dropping the oldest status line keeps the newest state visible
             # instead of letting the queue grow without bound.
             self._queue.popleft()
         self._queue.append((user_id, text))
         self._event.set()
+
+    def _receipt_suppressed(self, user_id: str, text: str) -> bool:
+        """Decide whether a receipt is inside its window and must be dropped.
+
+        Only the two per-message receipts are throttled; every other status
+        line reports a distinct event and is always queued. A window of zero
+        disables the throttle, so every receipt is sent as before.
+
+        Args:
+            user_id (str): The WeChat conversation to report to.
+            text (str): The already-rendered status text.
+
+        Returns:
+            bool: True when the receipt was sent inside the window and must be
+            skipped; False when it should be queued (and its time recorded).
+        """
+        if self._receipt_window_s <= 0 or text not in RECEIPT_TEXTS:
+            return False
+        key = (user_id, text)
+        now = self._clock()
+        sent_at = self._receipt_sent_at.get(key)
+        if sent_at is not None and now - sent_at < self._receipt_window_s:
+            return True
+        self._record_receipt(key, now)
+        return False
+
+    def _record_receipt(self, key, now: float) -> None:
+        """Store the send time of one receipt, keeping the map bounded.
+
+        Args:
+            key (tuple): The (user_id, text) pair that identifies the receipt.
+            now (float): The monotonic time the receipt was queued.
+        """
+        if len(self._receipt_sent_at) >= MAX_RECEIPT_KEYS and key not in self._receipt_sent_at:
+            # Evict the oldest entry so a long-running listener cannot grow the
+            # map without limit even if many conversations appear in one window.
+            oldest = min(self._receipt_sent_at, key=self._receipt_sent_at.get)
+            del self._receipt_sent_at[oldest]
+        self._receipt_sent_at[key] = now
 
     async def _run(self) -> None:
         """Send queued status messages one at a time, in order."""

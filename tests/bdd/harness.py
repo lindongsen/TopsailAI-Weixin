@@ -296,6 +296,10 @@ class FakeAgent:
         if gate is not None:
             await gate.wait()
         self.delivered.append(text)
+        # The real client reports the delivered stage after writing the
+        # payload, so the fake does the same and the receipt path is exercised.
+        if self.progress is not None:
+            self.progress("delivered", str(len(text)))
         return self.deliver_result
 
     def stop(self) -> None:
@@ -374,6 +378,7 @@ class Harness:
         media_max_bytes: int = 20 * 1024 * 1024,
         video_max_bytes: int = 64 * 1024 * 1024,
         failover_env_path: str | None = None,
+        receipt_window_s: float = 300.0,
     ) -> None:
         """Start the fake server, write credentials and run the listener.
 
@@ -390,6 +395,8 @@ class Harness:
             video_max_bytes (int): Size cap for video.
             failover_env_path (str | None): Override the failover env file the
                 `/who` command reads the role from.
+            receipt_window_s (float): Seconds during which the two per-message
+                receipts are sent at most once per conversation.
         """
         self.run(
             self._start(
@@ -403,6 +410,7 @@ class Harness:
                 media_max_bytes,
                 video_max_bytes,
                 failover_env_path,
+                receipt_window_s,
             )
         )
 
@@ -418,6 +426,7 @@ class Harness:
         media_max_bytes: int,
         video_max_bytes: int,
         failover_env_path: str | None,
+        receipt_window_s: float,
     ) -> None:
         """Perform the asynchronous part of startup."""
         self.runner = web.AppRunner(self._build_app())
@@ -450,6 +459,7 @@ class Harness:
             cluster_confirm_ttl_s=confirm_ttl_s,
             failover_env_path=failover_env_path or str(self.tmp / "failover.env"),
             progress_enabled=progress_enabled,
+            receipt_window_s=receipt_window_s,
             queue_max=queue_max,
         )
         self.log = RotatingLog(
