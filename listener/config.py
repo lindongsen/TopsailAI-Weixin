@@ -45,6 +45,12 @@ DEFAULT_PROGRESS_ENABLED = True
 # lives elsewhere. A bare name would fail under systemd, so the absolute path is
 # the default and the operator can override it.
 DEFAULT_CLUSTER_CLI_PATH = "/opt/agent-cluster/bin/agent-cluster-cli"
+# The failover component owns the primary/secondary role and keeps it in its own
+# operator configuration. `/who` reads that one source instead of a second
+# spelling, so the answer cannot disagree with the coordinator. The path is the
+# failover package's install path, which is a product default rather than a site
+# value; an operator who installed it elsewhere overrides it.
+DEFAULT_FAILOVER_ENV_PATH = "/opt/topsailai-weixin-failover/config/failover.env"
 # Inbound media is decrypted and written here, then pruned by age. The seam
 # carries text only, so a file path is the only way to hand media over. The
 # default is 30 days, because a received file must outlive the conversation
@@ -127,6 +133,9 @@ class ListenerConfig:
     cluster_cli_path: str = DEFAULT_CLUSTER_CLI_PATH
     cluster_timeout_s: float = DEFAULT_CLUSTER_TIMEOUT_S
     cluster_confirm_ttl_s: float = DEFAULT_CLUSTER_CONFIRM_TTL_S
+    # The failover env file `/who` reads the role from. It is a path, not a
+    # role value: the role stays owned by the failover component.
+    failover_env_path: str = DEFAULT_FAILOVER_ENV_PATH
     ac_cli_name: str = DEFAULT_AC_CLI_NAME
     ac_tmux_name: str = DEFAULT_AC_TMUX_NAME
     ac_timeout_s: float = DEFAULT_AC_TIMEOUT_S
@@ -377,6 +386,10 @@ def load_config() -> ListenerConfig:
     cluster_cli_path = (
         os.environ.get("TOPSAILAI_WEIXIN_CLUSTER_CLI_PATH") or DEFAULT_CLUSTER_CLI_PATH
     )
+    failover_env_path = (
+        os.environ.get("TOPSAILAI_WEIXIN_FAILOVER_ENV_PATH")
+        or DEFAULT_FAILOVER_ENV_PATH
+    )
     media_dir = (
         os.environ.get("TOPSAILAI_WEIXIN_MEDIA_DIR")
         or os.path.join(state_dir, "media")
@@ -485,6 +498,7 @@ def load_config() -> ListenerConfig:
             "TOPSAILAI_WEIXIN_VIDEO_MAX_BYTES", DEFAULT_VIDEO_MAX_BYTES
         ),
         cluster_cli_path=cluster_cli_path,
+        failover_env_path=failover_env_path,
         cluster_timeout_s=_read_float(
             "TOPSAILAI_WEIXIN_CLUSTER_TIMEOUT_S", DEFAULT_CLUSTER_TIMEOUT_S
         ),

@@ -189,3 +189,42 @@ Feature: Slash commands
     When the operator sends "/exit"
     Then the agent receives exactly "/exit"
     And the cluster was never called
+
+  Scenario: Who reports the machine and the role without calling the cluster
+    Given the bridge is running
+    When the operator sends "/who"
+    Then the reply contains "host: "
+    And the reply contains "ip: "
+    And the reply contains "os: "
+    And the reply contains "role: "
+    And the cluster was never called
+    And the agent received nothing
+
+  Scenario: Who reads the role from the failover configuration
+    Given the failover env file names the role "secondary"
+    And the bridge is running
+    When the operator sends "/who"
+    Then the reply contains "role: secondary"
+    And the reply does not contain "role: primary"
+    And the cluster was never called
+
+  Scenario: Who never echoes the failover secret
+    Given the failover env file names the role "primary"
+    And the bridge is running
+    When the operator sends "/who"
+    Then the reply contains "role: primary"
+    And the reply does not contain "bdd-failover-secret"
+    And the cluster was never called
+
+  Scenario: Who reports a missing role file as not reported
+    Given the bridge is running
+    When the operator sends "/who"
+    Then the reply contains "role: not reported"
+    And the reply does not contain "role: primary"
+    And the cluster was never called
+
+  Scenario: Who rejects an argument
+    Given the bridge is running
+    When the operator sends "/who extra"
+    Then the reply is "Usage: /who"
+    And the cluster was never called

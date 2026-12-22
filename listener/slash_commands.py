@@ -401,6 +401,15 @@ REGISTRY: dict[str, CommandSpec] = {
         build_argv=None,
         kind=KIND_LOCAL,
     ),
+    "who": CommandSpec(
+        name="who",
+        min_args=0,
+        max_args=0,
+        usage="/who",
+        description="Show this machine and its failover role (primary/secondary).",
+        build_argv=None,
+        kind=KIND_LOCAL,
+    ),
     "stop": CommandSpec(
         name="stop",
         min_args=1,

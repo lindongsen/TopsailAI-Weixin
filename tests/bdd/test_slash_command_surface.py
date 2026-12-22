@@ -375,3 +375,22 @@ def agent_receives_exactly(harness, text):
         f"the agent receiving {text!r}",
         timeout_s=5.0,
     )
+
+
+@given(parsers.parse('the failover env file names the role "{role}"'))
+def failover_env_names_role(harness, role):
+    """Write the failover env file the `/who` command reads the role from.
+
+    The file also carries a shared secret, exactly as the real one does, so a
+    scenario can prove the reply never echoes it.
+
+    Args:
+        harness (Harness): The running harness.
+        role (str): The role value to record.
+    """
+    path = harness.tmp / "failover.env"
+    path.write_text(
+        f'TOPSAILAI_WEIXIN_FAILOVER_ROLE="{role}"\n'
+        "TOPSAILAI_WEIXIN_FAILOVER_SECRET=bdd-failover-secret\n",
+        encoding="utf-8",
+    )

@@ -68,6 +68,7 @@ class CommandDispatcher:
         status_provider=None,
         sessions_provider=None,
         terminal_provider=None,
+        who_provider=None,
         max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
         ttl_s: float = 120.0,
     ) -> None:
@@ -86,6 +87,9 @@ class CommandDispatcher:
                 `/ac` tail and returning the reply text. Injected so this module
                 never imports the terminal driver, and so the single-command
                 serialisation lives with the terminal it protects.
+            who_provider (callable, optional): Async callable returning the
+                `/who` reply text. Injected so this module never reads the host
+                or the failover configuration itself.
             max_output_chars (int): Cap applied to rendered cluster output.
             ttl_s (float): Lifetime of a minted code, for the reply text.
         """
@@ -95,6 +99,7 @@ class CommandDispatcher:
         self._status_provider = status_provider
         self._sessions_provider = sessions_provider
         self._terminal_provider = terminal_provider
+        self._who_provider = who_provider
         self._max_output_chars = max_output_chars
         self._ttl_s = ttl_s
 
@@ -157,6 +162,8 @@ class CommandDispatcher:
             return await self._status()
         if parsed.name == "sessions":
             return await self._sessions()
+        if parsed.name == "who":
+            return await self._who()
         # A local command with no handler is a programming defect, not operator
         # input, so it is reported rather than silently answered with nothing.
         return f"/{parsed.name} is not implemented by this bridge."
@@ -180,6 +187,16 @@ class CommandDispatcher:
         if self._sessions_provider is None:
             return "Session history is unavailable: this bridge has no history source."
         return await self._sessions_provider()
+
+    async def _who(self) -> str:
+        """Render which machine this bridge runs on and which role it holds.
+
+        Returns:
+            str: The reply text.
+        """
+        if self._who_provider is None:
+            return "Host identity is unavailable: this bridge has no host source."
+        return await self._who_provider()
 
     async def _terminal(self, parsed, sender: str) -> str:
         """Type one raw command into the persistent terminal.

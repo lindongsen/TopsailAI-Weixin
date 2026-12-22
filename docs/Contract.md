@@ -23,6 +23,7 @@ This document defines the boundary between the WeChat iLink bridge and TopsailAI
 | S-03 | WeChat iLink bridge | Agent Cluster CLI | Bridge to cluster | Agent Cluster CLI |
 | S-04 | WeChat iLink bridge | Agent Cluster interactive REPL | Bridge to cluster REPL | Agent Cluster CLI |
 | S-05 | WeChat iLink bridge | WeChat iLink media transport | Bridge to WeChat | WeChat bridge |
+| S-06 | WeChat iLink bridge | Weixin failover component | Bridge to failover configuration | Weixin failover |
 
 ## S-01 TopsailAI CLI boundary
 
@@ -271,6 +272,22 @@ The CDN upload uses a fresh random file key and AES key per message. The `CDNMed
 Compatibility: the pinned community SDK does not expose upload, so this project implements the verified protocol at the existing adapter boundary without modifying the dependency. The verified usable iLink item mapping is image type 2, file type 4, and video type 5. Voice type 3 remains unavailable until client rendering is independently proven; an API success response alone is insufficient.
 
 Forbidden crossings: no arbitrary host path, relative path, directory, device, symlink escape, unbounded file, plaintext CDN upload, token disclosure, or direct SDK modification. The bridge must not report success after only obtaining an upload URL or uploading bytes; final message acceptance is required.
+
+## S-06 Weixin failover configuration boundary
+
+The failover component decides which host serves WeChat and names the two roles `primary` and `secondary` in its own operator configuration. `/who` reports that role, so the bridge reads it from that one source instead of keeping a second spelling that could disagree with the coordinator.
+
+Direction: bridge to failover configuration. The bridge is the only reader; the failover component never calls into the bridge through this seam.
+
+Transport class: a local file read of the failover env file, whose path is resolved from configuration. The bridge MUST NOT import failover modules, MUST NOT open a failover socket or database, and MUST NOT write the file.
+
+Exchanged semantics: exactly one key, `TOPSAILAI_WEIXIN_FAILOVER_ROLE`, whose value is `primary` or `secondary`. The same file carries the shared secret, so the bridge MUST stream the file line by line and keep only the role line; the secret MUST NOT enter the process memory, a log line, or a reply.
+
+Error behavior: a missing, unreadable, or malformed file, or a value outside the two known roles, is reported as not reported. It MUST NOT be reported as `primary`, because a missing file is not evidence of the primary role.
+
+Ownership: the failover component owns the role value and the file. The bridge owns reading it, validating it against the two known roles, and rendering the reply.
+
+Forbidden crossings: no failover internal-module import, no failover socket or database access, no write to the failover configuration, and no second role key or environment variable invented by the bridge.
 
 ## Current CLI contract
 

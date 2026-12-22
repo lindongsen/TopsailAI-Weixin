@@ -139,13 +139,16 @@ def cli(monkeypatch):
     return install
 
 
-def _dispatcher(status_provider=None, ttl_s=120.0, sessions_provider=None) -> CommandDispatcher:
+def _dispatcher(
+    status_provider=None, ttl_s=120.0, sessions_provider=None, who_provider=None
+) -> CommandDispatcher:
     """Build a dispatcher with an isolated confirmation store.
 
     Args:
         status_provider (callable, optional): Async `/status` source.
         ttl_s (float): Confirmation lifetime.
         sessions_provider (callable, optional): Async `/sessions` source.
+        who_provider (callable, optional): Async `/who` source.
 
     Returns:
         CommandDispatcher: The dispatcher under test.
@@ -156,6 +159,7 @@ def _dispatcher(status_provider=None, ttl_s=120.0, sessions_provider=None) -> Co
         confirmations=ConfirmationStore(ttl_ms=int(ttl_s * 1000)),
         status_provider=status_provider,
         sessions_provider=sessions_provider,
+        who_provider=who_provider,
         ttl_s=ttl_s,
     )
 
@@ -599,6 +603,78 @@ def test_sessions_command_rejects_arguments():
 def test_sessions_command_is_listed_in_help():
     """The operator must be able to discover the command from `/help`."""
     assert "/sessions" in slash_commands.help_text()
+
+
+def test_who_command_uses_the_injected_provider():
+    """`/who` answers from the host source, never from the cluster."""
+    async def provider():
+        return "host: host-a\nip: 10.0.0.5\nos: Linux 6.1\nrole: primary"
+
+    dispatcher = _dispatcher(who_provider=provider)
+    reply = _handle(dispatcher, "/who")
+
+    assert reply == "host: host-a\nip: 10.0.0.5\nos: Linux 6.1\nrole: primary"
+
+
+def test_who_command_reports_missing_provider():
+    """A bridge without a host source says so instead of answering nothing."""
+    dispatcher = _dispatcher()
+    reply = _handle(dispatcher, "/who")
+
+    assert "unavailable" in reply
+
+
+def test_who_command_rejects_arguments():
+    """`/who` takes no argument, so an extra word is an error."""
+    async def provider():
+        return "host: host-a"
+
+    dispatcher = _dispatcher(who_provider=provider)
+    reply = _handle(dispatcher, "/who extra")
+
+    assert reply == "Usage: /who"
+
+
+def test_who_command_runs_no_cluster_subprocess(cli):
+    """`/who` is local, so it must never spawn the cluster CLI."""
+    async def provider():
+        return "host: host-a"
+
+    dispatcher = _dispatcher(who_provider=provider)
+    _handle(dispatcher, "/who")
+
+    assert cli().calls == []
+
+
+def test_who_command_is_listed_in_help():
+    """The operator must be able to discover the command from `/help`."""
+    assert "/who" in slash_commands.help_text()
+
+
+def test_listener_who_text_reads_the_configured_failover_env(tmp_path):
+    """The listener's `/who` source reads the configured failover env file."""
+    env_path = tmp_path / "failover.env"
+    env_path.write_text('TOPSAILAI_WEIXIN_FAILOVER_ROLE="secondary"\n', encoding="utf-8")
+    listener = _listener(tmp_path)
+    listener._config.failover_env_path = str(env_path)
+
+    reply = asyncio.run(listener._who_text())
+
+    assert "role: secondary" in reply
+    assert "host: " in reply
+    assert "ip: " in reply
+    assert "os: " in reply
+
+
+def test_listener_who_text_reports_a_missing_role_file(tmp_path):
+    """A missing failover env file reports the role as not reported."""
+    listener = _listener(tmp_path)
+    listener._config.failover_env_path = str(tmp_path / "absent.env")
+
+    reply = asyncio.run(listener._who_text())
+
+    assert "role: not reported" in reply
+    assert "primary" not in reply
 
 
 def test_injected_message_reaches_the_delivery_queue(tmp_path):

@@ -44,6 +44,7 @@ from inbound_validation import (
     reply_for_reason,
 )
 from context_store import ContextStore
+from host_identity import host_facts, render_who
 from instance_lock import InstanceLock
 from message_index import MessageIndex
 from progress import ProgressReporter, format_stage
@@ -214,6 +215,7 @@ class Listener:
             confirmations=self._confirmations,
             status_provider=self._status_text,
             sessions_provider=self._sessions_text,
+            who_provider=self._who_text,
             ttl_s=config.cluster_confirm_ttl_s,
             terminal_provider=self._ac_service.run,
         )
@@ -281,6 +283,20 @@ class Listener:
                 parts.append(f"at={_format_ms(record.recorded_at_ms)}")
             lines.append(" ".join(parts))
         return "\n".join(lines)
+
+    async def _who_text(self) -> str:
+        """Render which machine this bridge runs on and which role it holds.
+
+        The role is read from the failover component's own configuration, so
+        this bridge never keeps a second answer to which host serves WeChat.
+        A missing or unreadable file is reported as not reported, never as the
+        primary role.
+
+        Returns:
+            str: The `/who` reply text.
+        """
+        facts = host_facts(self._config.failover_env_path)
+        return render_who(facts)
 
     def _report_stage(self, event: str, detail: str = "") -> None:
         """Queue one supervisor stage for the conversation being served.

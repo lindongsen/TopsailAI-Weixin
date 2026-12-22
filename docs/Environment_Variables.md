@@ -64,6 +64,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_CLUSTER_CLI_PATH` | path | `/opt/agent-cluster/bin/agent-cluster-cli` | Agent Cluster CLI binary the slash commands run |
 | `TOPSAILAI_WEIXIN_CLUSTER_TIMEOUT_S` | float | `10` | Timeout for one Agent Cluster CLI call |
 | `TOPSAILAI_WEIXIN_CLUSTER_CONFIRM_TTL_S` | float | `120` | Lifetime of a `/stop` or `/clean` confirmation code |
+| `TOPSAILAI_WEIXIN_FAILOVER_ENV_PATH` | path | `/opt/topsailai-weixin-failover/config/failover.env` | Failover env file `/who` reads the role from; only the role key is read |
 | `TOPSAILAI_WEIXIN_AC_CLI_NAME` | string | `topsailai2` | Command name or path of the interactive Agent Cluster REPL that `/ac` drives |
 | `TOPSAILAI_WEIXIN_AC_TMUX_NAME` | string | `tmux` | Command name or path of tmux, which hosts the persistent `/ac` session |
 | `TOPSAILAI_WEIXIN_AC_TIMEOUT_S` | float | `30` | How long one `/ac` command may take before it is reported as still running |
@@ -86,6 +87,12 @@ with a PATH that does not contain `/opt/agent-cluster/bin`, so a bare
 `agent-cluster-cli` resolves only in an interactive shell and every slash command
 would fail under systemd. `TOPSAILAI_WEIXIN_CLUSTER_TIMEOUT_S` stays well below
 the poll budget, because a cluster call blocks the reply for that conversation.
+
+`TOPSAILAI_WEIXIN_FAILOVER_ENV_PATH` points at the failover component's own env
+file, which is the single source of the `primary`/`secondary` role. The bridge
+reads only the role key and streams the file line by line, because the same file
+carries the shared secret. A missing or unreadable file makes `/who` report the
+role as not reported, never as primary.
 
 `TOPSAILAI_WEIXIN_WORKSPACE` is the folder the **agent** runs in, and it is not
 the project folder. Three paths are involved:

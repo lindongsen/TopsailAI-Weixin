@@ -373,6 +373,7 @@ class Harness:
         confirm_ttl_s: float = 120.0,
         media_max_bytes: int = 20 * 1024 * 1024,
         video_max_bytes: int = 64 * 1024 * 1024,
+        failover_env_path: str | None = None,
     ) -> None:
         """Start the fake server, write credentials and run the listener.
 
@@ -387,6 +388,8 @@ class Harness:
             confirm_ttl_s (float): Lifetime of a destructive confirmation code.
             media_max_bytes (int): Size cap for images, files and voice.
             video_max_bytes (int): Size cap for video.
+            failover_env_path (str | None): Override the failover env file the
+                `/who` command reads the role from.
         """
         self.run(
             self._start(
@@ -399,6 +402,7 @@ class Harness:
                 confirm_ttl_s,
                 media_max_bytes,
                 video_max_bytes,
+                failover_env_path,
             )
         )
 
@@ -413,6 +417,7 @@ class Harness:
         confirm_ttl_s: float,
         media_max_bytes: int,
         video_max_bytes: int,
+        failover_env_path: str | None,
     ) -> None:
         """Perform the asynchronous part of startup."""
         self.runner = web.AppRunner(self._build_app())
@@ -443,6 +448,7 @@ class Harness:
             cluster_cli_path=str(cluster_binary or self._cluster_script),
             cluster_timeout_s=cluster_timeout_s,
             cluster_confirm_ttl_s=confirm_ttl_s,
+            failover_env_path=failover_env_path or str(self.tmp / "failover.env"),
             progress_enabled=progress_enabled,
             queue_max=queue_max,
         )

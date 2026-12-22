@@ -60,6 +60,7 @@ PAYLOAD_LISTENER := \
 	listener/confirmations.py \
 	listener/context_store.py \
 	listener/destructive_commands.py \
+	listener/host_identity.py \
 	listener/inbound_validation.py \
 	listener/instance_lock.py \
 	listener/message_index.py \
