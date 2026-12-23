@@ -75,7 +75,14 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S` | float | `10` | Polling interval for the cluster state watcher, in seconds; the value is clamped to the range 2–3600 |
 | `TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS` | csv | `running_to_waiting_input` | Comma-separated list of state transitions to report, in the form `<previous>_to_<new>`; only transitions in this list are reported |
 | `TOPSAILAI_WEIXIN_WATCHER_STATE_PATH` | path | `<state>/cluster_watcher.json` | Bounded state file the watcher uses to persist the last observed state across restarts; the oldest entries are dropped beyond the bound |
+| `TOPSAILAI_WEIXIN_WATCHER_HOOKS_ENABLED` | bool | `1` | Enable the reaction scripts bound to a reported transition; set to `0` to keep reporting while running no script |
+| `TOPSAILAI_WEIXIN_WATCHER_HOOKS_DIR` | path | `<state>/state_hooks` | Root of the reaction scripts; a script under `<root>/<previous>_to_<state>/` is bound to that transition |
+| `TOPSAILAI_WEIXIN_WATCHER_HOOK_TIMEOUT_S` | float | `10` | Seconds one reaction script may run before its process group is killed; clamped to 1–300 |
+| `TOPSAILAI_WEIXIN_WATCHER_HOOK_BUDGET_S` | float | `30` | Seconds one dispatch may spend across every script bound to one transition |
+
 `TOPSAILAI_WEIXIN_WATCHER_*` variables configure the resident cluster state watcher. The watcher polls `agent-cluster-cli list --json` at a bounded interval and delivers state-change reports through the bridge socket. This replaces the interactive `agent-cluster-cli watch -t` command, which cannot run unattended because any keypress ends it, including a command the agent sends to the tmux REPL. The watcher is enabled by default and survives listener restarts without requiring a terminal session.
+
+`TOPSAILAI_WEIXIN_WATCHER_HOOKS_*` variables configure the reaction scripts bound to a reported transition. A reaction is a file under `<hooks_dir>/<previous>_to_<state>/`, so adding one is a new script and never a code change; a name starting with `.` or `_` is skipped, so one script can be disabled without deleting it. An executable file runs directly, so a reaction may be written in any language; a `.py` file without the executable bit runs through the listener's interpreter. Each script runs in its own process group with a bounded timeout, receives the transition as `TOPSAILAI_WEIXIN_HOOK_*` environment variables, and receives a whitelisted environment that excludes the bot credential. A failing script is logged and never stops the next one, and never changes the report outcome. The default root sits beside the other listener state rather than inside the installed package, because a deb install replaces the package tree and a reaction must survive that.
 
 The `/ac` command names are names, not paths, because the REPL is normally
 installed on the operator's PATH and a name keeps the configuration portable. The

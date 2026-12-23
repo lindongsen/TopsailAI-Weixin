@@ -214,8 +214,13 @@ Must have.
 - Given the cluster state watcher is enabled, when a session transitions from `running` to `waiting_input`, then the bridge delivers a report through the bridge socket and the operator receives a WeChat message.
 - Given the cluster state watcher is enabled, when the listener restarts, then the watcher resumes polling and delivers transitions without requiring a terminal session.
 - Given the cluster state watcher is enabled, when a session's generation changes, then the watcher suppresses the transition report, because a generation change is a replacement, not a state transition.
-- Given the cluster state watcher is enabled, when the first observation is taken, then the watcher records the baseline and suppresses all transitions until the second observation, so a restart does not flood the operator with false transitions.
-- Given the cluster state watcher is enabled, when a session's state is `waiting_input` at baseline, then the watcher does not report it, because only transitions from `running` to `waiting_input` are reported.
+- Given the cluster state watcher is enabled, when a session is first observed in the target state of a configured transition, then the watcher reports it once, because a session that finishes its first turn inside one poll interval is never seen in its previous state.
+- Given the cluster state watcher is enabled, when a session is first observed in a state that is not the target of a configured transition, then the watcher records the baseline and reports nothing.
+- Given the cluster state watcher is enabled, when the listener restarts, then the persisted state file seeds the baseline, so a session already known before the restart is not reported again as a first observation.
+- Given the cluster state watcher is enabled, when a transition is reported, then every reaction script under `<hooks_dir>/<previous>_to_<state>/` runs, so adding a reaction is a new script and never a code change.
+- Given a reaction script exits non-zero, times out, or cannot start, then the failure is logged and the next script still runs, and the report outcome is unchanged.
+- Given a reaction script spawns a helper process, when its timeout expires, then the whole process group is killed, so no helper outlives the bound.
+- Given the reaction switch is disabled, then the watcher still reports transitions and runs no reaction script.
 - Given the cluster state watcher is enabled, when the state file exceeds its bound, then the oldest entries are dropped and the file stays bounded across restarts.
 - Given the cluster state watcher is enabled, when a poll fails, then the watcher keeps its baseline and does not report false transitions, and the failure is logged.
 - Given the cluster state watcher is disabled, then no polling occurs and no state-change reports are delivered.
