@@ -388,3 +388,71 @@ def test_weixin_env_template_declares_the_receipt_window():
     assert (
         'TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S="${TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S:-300}"'
     ) in env_file
+
+
+def test_watcher_defaults_are_on(monkeypatch):
+    """The watcher is on by default, with the documented interval and transition."""
+    for name in (
+        "TOPSAILAI_WEIXIN_WATCHER",
+        "TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S",
+        "TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS",
+        "TOPSAILAI_WEIXIN_WATCHER_STATE_PATH",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_STATE_DIR", "/tmp/state-dir")
+
+    resolved = config.load_config()
+    assert resolved.watcher_enabled is True
+    assert resolved.watcher_interval_s == config.DEFAULT_WATCHER_INTERVAL_S
+    assert resolved.watcher_transitions == config.DEFAULT_WATCHER_TRANSITIONS
+    assert resolved.watcher_state_path == "/tmp/state-dir/cluster_watcher.json"
+
+
+def test_watcher_is_configurable(monkeypatch):
+    """Every watcher key is read from the environment."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER", "0")
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S", "30")
+    monkeypatch.setenv(
+        "TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS", "running_to_waiting_input,failed_to_running"
+    )
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_STATE_PATH", "/tmp/w.json")
+
+    resolved = config.load_config()
+    assert resolved.watcher_enabled is False
+    assert resolved.watcher_interval_s == 30.0
+    assert resolved.watcher_transitions == "running_to_waiting_input,failed_to_running"
+    assert resolved.watcher_state_path == "/tmp/w.json"
+
+
+def test_watcher_interval_falls_back_when_invalid(monkeypatch):
+    """A non-positive or non-numeric interval falls back to the default."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S", "-5")
+    assert config.load_config().watcher_interval_s == config.DEFAULT_WATCHER_INTERVAL_S
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S", "not-a-number")
+    assert config.load_config().watcher_interval_s == config.DEFAULT_WATCHER_INTERVAL_S
+
+
+def test_watcher_transitions_empty_falls_back(monkeypatch):
+    """An empty transition value falls back to the default, not to "report nothing"."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS", "   ")
+    assert config.load_config().watcher_transitions == config.DEFAULT_WATCHER_TRANSITIONS
+
+
+def test_weixin_env_template_declares_the_watcher_keys():
+    """The template carries the four watcher keys with their defaults."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    env_path = os.path.join(project_dir, "config", "weixin.env")
+    with open(env_path, "r", encoding="utf-8") as handle:
+        env_file = handle.read()
+    assert (
+        'TOPSAILAI_WEIXIN_WATCHER="${TOPSAILAI_WEIXIN_WATCHER:-1}"'
+    ) in env_file
+    assert (
+        'TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S="${TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S:-10}"'
+    ) in env_file
+    assert (
+        'TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS="${TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS:-running_to_waiting_input}"'
+    ) in env_file
+    assert (
+        'TOPSAILAI_WEIXIN_WATCHER_STATE_PATH="${TOPSAILAI_WEIXIN_WATCHER_STATE_PATH:-${TOPSAILAI_WEIXIN_STATE_DIR}/cluster_watcher.json}"'
+    ) in env_file

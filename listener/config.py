@@ -49,6 +49,19 @@ DEFAULT_RECEIPT_WINDOW_S = 300.0
 # lives elsewhere. A bare name would fail under systemd, so the absolute path is
 # the default and the operator can override it.
 DEFAULT_CLUSTER_CLI_PATH = "/opt/agent-cluster/bin/agent-cluster-cli"
+
+# The resident session-state watcher polls the cluster listing and reports a
+# configured transition through the listener's own delivery path. The Agent
+# Cluster `watch --trigger` command cannot do this: it lives in the operator's
+# client process and ends on the first keypress, so it is not a resident
+# channel. The default interval matches the Endpoint collection interval, which
+# is the real resolution of the observation.
+DEFAULT_WATCHER_ENABLED = True
+DEFAULT_WATCHER_INTERVAL_S = 10.0
+# Only the transition that blocks an operator matters by default. A table of
+# dozens of sessions changes state constantly, so reporting every transition
+# would produce a channel nobody reads.
+DEFAULT_WATCHER_TRANSITIONS = "running_to_waiting_input"
 # The failover component owns the primary/secondary role and keeps it in its own
 # operator configuration. `/who` reads that one source instead of a second
 # spelling, so the answer cannot disagree with the coordinator. The path is the
@@ -155,6 +168,13 @@ class ListenerConfig:
     # Session ids the bridge must refuse for btw injection. Empty means no
     # filter, so a bridge without configuration keeps the original behaviour.
     bridge_exclude_session_ids: tuple[str, ...] = ()
+    # The resident session-state watcher: whether it runs, how often it polls,
+    # and which transitions it reports. The state file is a diagnostic beside
+    # the other listener state.
+    watcher_enabled: bool = DEFAULT_WATCHER_ENABLED
+    watcher_interval_s: float = DEFAULT_WATCHER_INTERVAL_S
+    watcher_transitions: str = DEFAULT_WATCHER_TRANSITIONS
+    watcher_state_path: str = ""
 
     @property
     def lock_path(self) -> str:
@@ -446,6 +466,12 @@ def load_config() -> ListenerConfig:
     ac_tmux_name = (
         os.environ.get("TOPSAILAI_WEIXIN_AC_TMUX_NAME") or DEFAULT_AC_TMUX_NAME
     )
+    # The watcher's state file is a diagnostic beside the other listener state,
+    # so it defaults into the state directory rather than a second location.
+    watcher_state_path = (
+        os.environ.get("TOPSAILAI_WEIXIN_WATCHER_STATE_PATH")
+        or os.path.join(state_dir, "cluster_watcher.json")
+    )
 
     return ListenerConfig(
         state_dir=state_dir,
@@ -547,4 +573,13 @@ def load_config() -> ListenerConfig:
         ac_history_limit=_read_int(
             "TOPSAILAI_WEIXIN_AC_HISTORY_LIMIT", DEFAULT_AC_HISTORY_LIMIT
         ),
+        watcher_enabled=_read_bool("TOPSAILAI_WEIXIN_WATCHER", DEFAULT_WATCHER_ENABLED),
+        watcher_interval_s=_read_float(
+            "TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S", DEFAULT_WATCHER_INTERVAL_S
+        ),
+        watcher_transitions=(
+            os.environ.get("TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS", "").strip()
+            or DEFAULT_WATCHER_TRANSITIONS
+        ),
+        watcher_state_path=watcher_state_path,
     )

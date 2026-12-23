@@ -35,21 +35,24 @@ from ac_command import AcCommandService
 from agent_status import build_status_report
 from agent_status_render import render_status
 from bridge_server import BridgeServer
+from cluster_state_watcher import ClusterStateWatcher
 from command_dispatch import CommandDispatcher
+from command_errors import CommandError, parse_json_document
 from confirmations import ConfirmationStore
 from config import ListenerConfig, load_config
+from context_store import ContextStore
+from host_identity import host_facts, render_who
 from inbound_validation import (
     REASON_BLOCKED_TEXT,
     rejection_reason,
     reply_for_reason,
 )
-from context_store import ContextStore
-from host_identity import host_facts, render_who
 from instance_lock import InstanceLock
 from message_index import MessageIndex
 from progress import ProgressReporter, format_stage
 from rotating_log import RotatingLog
 from session_history import SessionHistory
+from slash_commands import run_cluster_command
 from state import ListenerState, RecentMessage
 from topsailai_cli_agent import CliAgentConfig, TopsailAICliAgent
 from weixin_adapter import InboundMessage, SessionExpired, WeixinAdapter
@@ -220,6 +223,20 @@ class Listener:
             ttl_s=config.cluster_confirm_ttl_s,
             terminal_provider=self._ac_service.run,
         )
+        # The resident session-state watcher. It polls the same public listing
+        # the foreground `watch --trigger` command reads and reports a
+        # configured transition through this listener's own delivery path, so
+        # no second socket, service or systemd unit is introduced. The own
+        # session id is resolved at report time, because the CLI-agent layer
+        # records it after the listener starts.
+        self._watcher = ClusterStateWatcher(
+            read_list=self._read_cluster_list,
+            deliver=self._deliver_cluster_report,
+            transitions=config.watcher_transitions,
+            interval_s=config.watcher_interval_s,
+            state_path=config.watcher_state_path,
+            log=log.write,
+        )
         self._pending = deque()
         self._pending_event = asyncio.Event()
         self._queue_max = config.queue_max
@@ -349,12 +366,14 @@ class Listener:
             await self._bridge.start()
             self._log.write(f"bridge listening on {self._config.socket_path}")
             self._progress.start()
+            self._watcher.start()
             self._worker = asyncio.create_task(self._deliver_forever())
             try:
                 await self._login()
                 await self._poll_forever()
             finally:
                 await self._stop_worker()
+                self._watcher.stop()
                 await self._progress.stop()
                 await self._bridge.stop()
                 self._release_agent()
@@ -555,6 +574,55 @@ class Listener:
         """
         self._log.write("injecting btw message into the running agent")
         return await self._supervisor.deliver_btw(text, sender_session_id)
+
+    async def _read_cluster_list(self) -> list:
+        """Read the Agent Cluster session listing for the watcher.
+
+        The listing is a projection of what the Endpoint last collected, so a
+        failed query is reported as an empty list plus a log line rather than an
+        exception: the watcher keeps its baseline on an empty listing, so one
+        failed poll cannot turn into a burst of false transitions.
+
+        Returns:
+            list: The session rows, or an empty list when the query failed.
+        """
+        result = await asyncio.to_thread(
+            run_cluster_command,
+            ["list", "--json"],
+            self._config.cluster_cli_path,
+            self._config.cluster_timeout_s,
+            self._config.ac_output_max_chars,
+            False,
+        )
+        if not result.ok:
+            self._log.write(f"cluster listing query failed: {result.error}")
+            return []
+        try:
+            document = parse_json_document(result.output)
+        except CommandError as error:
+            self._log.write(f"cluster listing is not valid JSON: {error}")
+            return []
+        if not isinstance(document, list):
+            self._log.write("cluster listing is not a list of sessions")
+            return []
+        return [row for row in document if isinstance(row, dict)]
+
+    async def _deliver_cluster_report(self, text: str) -> bool:
+        """Deliver one watcher report through the listener's own delivery path.
+
+        The report is injected into the session this listener serves, which is
+        the same non-launching `runtime btw` path the bridge uses. The own
+        session id is recorded on the watcher so a report about that session is
+        skipped before it reaches the delivery path, which would reject it.
+
+        Args:
+            text (str): The report text.
+
+        Returns:
+            bool: True only when a live process received the report.
+        """
+        self._watcher.own_session_id = self._supervisor.latest_session_id
+        return await self._inject_btw(text)
 
     async def _handle_inbound(self, message: InboundMessage) -> None:
         """Filter, record and enqueue one inbound message.

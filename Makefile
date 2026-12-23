@@ -54,6 +54,7 @@ PAYLOAD_LISTENER := \
 	listener/bridge_server.py \
 	listener/chat_format.py \
 	listener/cluster_list.py \
+	listener/cluster_state_watcher.py \
 	listener/command_dispatch.py \
 	listener/command_errors.py \
 	listener/config.py \
