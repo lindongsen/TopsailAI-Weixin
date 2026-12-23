@@ -27,6 +27,8 @@ One host, one systemd unit, no inbound port, no database, no container.
 | `listener/weixin_listener.py` | resident systemd service | `topsailai-weixin.service` |
 | `hooks/weixin_reply.py` | short-lived hook per final answer | TopsailAI, from the listener's environment |
 | `hooks/weixin_notice.py` | short-lived hook per input prompt | TopsailAI, from the listener's environment |
+| `hooks/weixin_tool_notify.py` | Hook Point Module inside the agent process | TopsailAI, bound through `TOPSAILAI_HOOK_POINTS` |
+| `hooks/weixin_summary_notify.py` | Hook Point Module inside the agent process | TopsailAI, bound through `TOPSAILAI_HOOK_POINTS` |
 | TopsailAI agent | one headless agent session | the listener, through the public `topsailai` CLI |
 
 The listener is the only long-lived process. It owns the bot token and the

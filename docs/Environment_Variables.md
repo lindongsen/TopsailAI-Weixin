@@ -269,3 +269,43 @@ The recipient is the first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, or
 bridge timeout is capped at 3000 ms so the Hook Point's five second aggregate
 deadline is not consumed. `TOPSAILAI_HOOK_POINTS` is read once at agent
 startup, so a running session must be restarted to pick up the change.
+
+### Summary WeChat notification
+
+`hooks/weixin_summary_notify.py` is another Hook Point Module bound through
+`TOPSAILAI_HOOK_POINTS`. It reports the lifecycle of the two context-summary
+layers, `user2agent` and `agent2llm`, as four English WeChat lines per layer:
+
+- `before_summary_generate` fires before the summary request and starts with
+  `🔄 `, so the operator knows a summary is running.
+- `after_summary_apply` fires once the summary has been applied and starts with
+  `✅ `, so the operator knows it finished.
+- `error_summary_generate` fires when generation failed and starts with `❌ `,
+  naming `error_category` and `failed_stage`.
+- `error_summary_apply` fires when applying failed and starts with `❌ `, naming
+  `error_category`, `failed_stage` and `partial_apply_possible`.
+
+TopsailAI declares the two `after_summary_generate` points but does not enable
+them, so a summary that generated successfully but never applied sends no
+completion line. That gap is on the ai core side; this repository cannot and
+does not fill it.
+
+The payload carries metadata only (point name, outcome, operation id and the
+error classification); no summary body text exists in it and none is forwarded.
+The message also carries the identity tag, so the operator can tell which agent
+of a shared conversation summarised.
+
+The eight summary points are bound in `config/weixin.env` together with the two
+tool-execute points, and the deployed agent environment therefore needs:
+
+```bash
+TOPSAILAI_HOOK_POINTS='{"hook__aibase__before__tool_execute":{"modules":["/opt/topsailai-weixin/hooks/weixin_tool_notify.py"]},"hook__aibase__after__tool_execute":{"modules":["/opt/topsailai-weixin/hooks/weixin_tool_notify.py"]},"hook__context__before__summary_generate_user2agent":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__before__summary_generate_agent2llm":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__after__summary_apply_user2agent":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__after__summary_apply_agent2llm":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__error__summary_generate_user2agent":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__error__summary_generate_agent2llm":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__error__summary_apply_user2agent":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]},"hook__context__error__summary_apply_agent2llm":{"modules":["/opt/topsailai-weixin/hooks/weixin_summary_notify.py"]}}'
+```
+
+The recipient, socket and timeout follow the same rules as the tool-call
+notice: the first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS` (or
+`TOPSAILAI_WEIXIN_NOTIFY_RECIPIENT`), the bridge socket, and the 3000 ms cap.
+A summary point that sends without a recipient or with the listener stopped is
+logged to stderr and skipped, because an observation must never fail the
+summary. `TOPSAILAI_HOOK_POINTS` is read once at agent startup, so a running
+agent keeps the old bindings until it is restarted.
