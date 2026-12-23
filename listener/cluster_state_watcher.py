@@ -37,6 +37,11 @@ MAX_INTERVAL_S = 3600.0
 # state constantly and a channel that reports everything is not read.
 DEFAULT_TRANSITIONS = ("running_to_waiting_input",)
 
+# The separator inside a transition name. It is `_to_` rather than `->` because
+# the same name is also a directory name, and `->` would be read as a shell
+# redirection by every shell that touched it.
+TRANSITION_SEPARATOR = "_to_"
+
 # A session that appears and disappears is not a transition. The baseline map is
 # bounded so a long-running process cannot grow it without limit.
 MAX_TRACKED_SESSIONS = 512
@@ -62,8 +67,16 @@ STATE_LABELS = {
 # reached a live process, so a failure is reported by the caller, not swallowed.
 DeliverReport = Callable[[str], Awaitable[bool]]
 
+# The reaction runner. It is injected so the watcher stays free of subprocess
+# knowledge and a test can observe the dispatch without running a script.
+RunHooks = Callable[[str, dict[str, Any]], int]
+
 LogWrite = Callable[[str], None]
 
+# How many hook dispatches may be in flight at once. A dispatch is bounded by
+# its own budget, so this only stops a burst of transitions from stacking
+# unbounded background work.
+MAX_PENDING_HOOK_DISPATCHES = 4
 
 def transition_key(previous_state: str, state: str) -> str:
     """Return the name of one transition.
@@ -142,11 +155,16 @@ def build_report(
         lines.append(f"Endpoint: {endpoint}")
     if session_id:
         lines.append(f"Session ID: {session_id}")
-    lines.append(
-        "State: {} -> {}".format(
-            describe_state(previous_state), describe_state(state)
+    if previous_state:
+        lines.append(
+            "State: {} -> {}".format(
+                describe_state(previous_state), describe_state(state)
+            )
         )
-    )
+    else:
+        # A session first observed in the target state has no previous state to
+        # name, so the report says it is new instead of inventing `unknown`.
+        lines.append("State: new session -> {}".format(describe_state(state)))
     if workspace:
         lines.append(f"Workspace: {workspace}")
     if observed_at_ms > 0:
@@ -198,6 +216,33 @@ def parse_transitions(raw: Iterable[str] | str) -> tuple[str, ...]:
     return tuple(selected)
 
 
+def first_observation_transition(state: str, transitions: Iterable[str]) -> str:
+    """Return the transition a first observation of `state` belongs to.
+
+    A session that appears and finishes its first turn inside one poll interval
+    is never seen in its previous state, so a watcher that treats every first
+    observation as a silent baseline never reports it. The state it appears in
+    is matched against the target of each configured transition instead, so a
+    new session that is already blocked on input is reported while a new
+    session that is merely running is not.
+
+    Args:
+        state (str): The state the session was first observed in.
+        transitions (Iterable[str]): The configured transition names.
+
+    Returns:
+        str: The matching transition name, or an empty string when no
+            configured transition ends in this state.
+    """
+    target = _slug(state)
+    if not target:
+        return ""
+    for name in transitions:
+        if name.rsplit(TRANSITION_SEPARATOR, 1)[-1] == target:
+            return name
+    return ""
+
+
 class ClusterStateWatcher:
     """Poll the cluster session table and report the configured transitions.
 
@@ -215,6 +260,7 @@ class ClusterStateWatcher:
         state_path: str = "",
         log: LogWrite | None = None,
         own_session_id: str = "",
+        run_hooks: RunHooks | None = None,
     ) -> None:
         """Store the reader, the delivery callback and the configuration.
 
@@ -234,6 +280,8 @@ class ClusterStateWatcher:
                 serves. A report about that session is skipped, because the
                 delivery path rejects a self-to-self injection and reporting it
                 would only produce a refusal.
+            run_hooks (RunHooks | None): Callable that runs the reaction scripts
+                bound to one transition. None means no reaction is configured.
         """
         self._read_list = read_list
         self._deliver = deliver
@@ -242,13 +290,17 @@ class ClusterStateWatcher:
         self._state_path = state_path
         self._log = log or (lambda _message: None)
         self._own_session_id = (own_session_id or "").strip()
+        self._run_hooks = run_hooks
         self._task: asyncio.Task | None = None
         self._stopped = asyncio.Event()
         # Last observed state and generation per session identity, oldest first.
         self._seen: dict[str, dict[str, str]] = {}
+        self._hook_tasks: set[asyncio.Task] = set()
         self._ticks = 0
         self._reports = 0
         self._failures = 0
+        self._hook_dispatches = 0
+        self._load_state()
 
     @property
     def own_session_id(self) -> str:
@@ -296,12 +348,13 @@ class ClusterStateWatcher:
         """Return the counters a status reply reports.
 
         Returns:
-            dict[str, int]: Ticks, reports and failures observed so far.
+            dict[str, int]: Ticks, reports, failures and hook dispatches.
         """
         return {
             "ticks": self._ticks,
             "reports": self._reports,
             "failures": self._failures,
+            "hook_dispatches": self._hook_dispatches,
         }
 
     def start(self) -> None:
@@ -381,7 +434,20 @@ class ClusterStateWatcher:
             self._trim_seen()
 
             if previous is None:
-                # A first observation is a baseline, never a transition.
+                # A session the watcher has never seen is a new subject. Its
+                # first observation is reported when the state it appears in is
+                # the target of a configured transition, because a session that
+                # finishes its first turn inside one poll interval would
+                # otherwise never be reported at all. The persisted state file
+                # is the restart baseline, so a restart does not turn every
+                # known session into a first observation.
+                key = first_observation_transition(state, self._transitions)
+                if not key:
+                    continue
+                session_id = str(row.get("provider_session_id") or "").strip()
+                if self._own_session_id and session_id == self._own_session_id:
+                    continue
+                delivered += await self._report(row, "", state, key)
                 continue
             if previous.get("generation") != generation:
                 # A changed generation is a different process behind the same
@@ -396,18 +462,26 @@ class ClusterStateWatcher:
             session_id = str(row.get("provider_session_id") or "").strip()
             if self._own_session_id and session_id == self._own_session_id:
                 continue
-            delivered += await self._report(row, previous.get("state", ""), state)
+            delivered += await self._report(row, previous.get("state", ""), state, key)
 
         self._save_state()
         return delivered
 
-    async def _report(self, row: dict[str, Any], previous_state: str, state: str) -> int:
-        """Build and deliver one report.
+    async def _report(
+        self,
+        row: dict[str, Any],
+        previous_state: str,
+        state: str,
+        transition: str,
+    ) -> int:
+        """Build and deliver one report, then run the transition's reactions.
 
         Args:
             row (dict[str, Any]): The session row that changed.
-            previous_state (str): The state observed before.
+            previous_state (str): The state observed before, or an empty string
+                when the session was first observed in `state`.
             state (str): The state observed now.
+            transition (str): The transition name that binds the reactions.
 
         Returns:
             int: One when the report was delivered, zero otherwise.
@@ -421,6 +495,7 @@ class ClusterStateWatcher:
             workspace=str(row.get("provider_project_workspace") or ""),
             observed_at_ms=_observed_at_ms(row),
         )
+        self._dispatch_hooks(transition, self._hook_payload(row, previous_state, state, transition, text))
         try:
             ok = await self._deliver(text)
         except Exception as error:
@@ -442,10 +517,116 @@ class ClusterStateWatcher:
         self._reports += 1
         self._log(
             "cluster state report delivered: {} -> {} for {}".format(
-                previous_state, state, str(row.get("provider_session_id") or "?")
+                previous_state or "new session", state, str(row.get("provider_session_id") or "?")
             )
         )
         return 1
+
+    def _hook_payload(
+        self,
+        row: dict[str, Any],
+        previous_state: str,
+        state: str,
+        transition: str,
+        report: str,
+    ) -> dict[str, Any]:
+        """Return the payload one reaction script receives.
+
+        Args:
+            row (dict[str, Any]): The session row that changed.
+            previous_state (str): The state observed before.
+            state (str): The state observed now.
+            transition (str): The transition name that binds the reactions.
+            report (str): The report text the manager receives.
+
+        Returns:
+            dict[str, Any]: One value per documented payload variable.
+        """
+        return {
+            "transition": transition,
+            "previous_state": previous_state,
+            "state": state,
+            "session_id": str(row.get("provider_session_id") or ""),
+            "session_name": str(row.get("provider_display_name") or ""),
+            "endpoint": str(row.get("endpoint_id") or ""),
+            "workspace": str(row.get("provider_project_workspace") or ""),
+            "observed_at_ms": _observed_at_ms(row),
+            "report": report,
+        }
+
+    def _dispatch_hooks(self, transition: str, payload: dict[str, Any]) -> None:
+        """Run the reaction scripts for one transition off the poll loop.
+
+        A reaction is a subprocess with its own timeout, so it runs in a worker
+        thread rather than on the loop. The number of dispatches in flight is
+        bounded, so a burst of transitions cannot stack unbounded work.
+
+        Args:
+            transition (str): The transition name that binds the reactions.
+            payload (dict[str, Any]): The payload one script receives.
+        """
+        if self._run_hooks is None:
+            return
+        if len(self._hook_tasks) >= MAX_PENDING_HOOK_DISPATCHES:
+            self._log(
+                "state hooks for {} skipped: {} dispatches already in flight".format(
+                    transition, len(self._hook_tasks)
+                )
+            )
+            return
+        self._hook_dispatches += 1
+        task = asyncio.create_task(self._run_hooks_async(transition, payload))
+        self._hook_tasks.add(task)
+        task.add_done_callback(self._hook_tasks.discard)
+
+    async def _run_hooks_async(self, transition: str, payload: dict[str, Any]) -> None:
+        """Run one dispatch in a worker thread and log any failure.
+
+        Args:
+            transition (str): The transition name that binds the reactions.
+            payload (dict[str, Any]): The payload one script receives.
+        """
+        try:
+            await asyncio.to_thread(self._run_hooks, transition, payload)
+        except Exception as error:
+            self._failures += 1
+            self._log(
+                "state hooks for {} raised {}: {}".format(
+                    transition, type(error).__name__, error
+                )
+            )
+
+    def _load_state(self) -> None:
+        """Seed the baseline from the persisted state file.
+
+        The state file is the restart baseline: without it every session the
+        watcher already knew would look like a first observation after a
+        restart, and a session sitting in the target state would be reported
+        again. A file that cannot be read is ignored, because a missing
+        baseline only costs one extra report and must never stop the watcher.
+        """
+        if not self._state_path:
+            return
+        try:
+            with open(self._state_path, "r", encoding="utf-8") as handle:
+                document = json.load(handle)
+        except (OSError, ValueError):
+            return
+        if not isinstance(document, dict):
+            return
+        sessions = document.get("sessions")
+        if not isinstance(sessions, list):
+            return
+        for entry in sessions[-MAX_TRACKED_SESSIONS:]:
+            if not isinstance(entry, dict):
+                continue
+            identity = str(entry.get("session") or "").strip()
+            if not identity:
+                continue
+            self._seen[identity] = {
+                "state": str(entry.get("state") or "").strip(),
+                "generation": str(entry.get("generation") or "").strip(),
+            }
 
     def _trim_seen(self) -> None:
         """Keep the baseline map bounded, dropping the oldest entries."""

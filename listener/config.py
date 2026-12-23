@@ -62,6 +62,12 @@ DEFAULT_WATCHER_INTERVAL_S = 10.0
 # dozens of sessions changes state constantly, so reporting every transition
 # would produce a channel nobody reads.
 DEFAULT_WATCHER_TRANSITIONS = "running_to_waiting_input"
+# A reaction script is operator data, so the default root sits beside the other
+# listener state rather than inside the installed package: a deb install
+# replaces the package tree, and a reaction must survive that.
+DEFAULT_WATCHER_HOOKS_ENABLED = True
+DEFAULT_WATCHER_HOOK_TIMEOUT_S = 10.0
+DEFAULT_WATCHER_HOOK_BUDGET_S = 30.0
 # The failover component owns the primary/secondary role and keeps it in its own
 # operator configuration. `/who` reads that one source instead of a second
 # spelling, so the answer cannot disagree with the coordinator. The path is the
@@ -175,6 +181,12 @@ class ListenerConfig:
     watcher_interval_s: float = DEFAULT_WATCHER_INTERVAL_S
     watcher_transitions: str = DEFAULT_WATCHER_TRANSITIONS
     watcher_state_path: str = ""
+    # The reaction scripts bound to a reported transition: whether they run,
+    # where they live, and the bounds one dispatch may spend.
+    watcher_hooks_enabled: bool = DEFAULT_WATCHER_HOOKS_ENABLED
+    watcher_hooks_dir: str = ""
+    watcher_hook_timeout_s: float = DEFAULT_WATCHER_HOOK_TIMEOUT_S
+    watcher_hook_budget_s: float = DEFAULT_WATCHER_HOOK_BUDGET_S
 
     @property
     def lock_path(self) -> str:
@@ -472,6 +484,13 @@ def load_config() -> ListenerConfig:
         os.environ.get("TOPSAILAI_WEIXIN_WATCHER_STATE_PATH")
         or os.path.join(state_dir, "cluster_watcher.json")
     )
+    # Reaction scripts are operator data, so the default root sits beside the
+    # state directory rather than inside the installed package: a deb install
+    # replaces the package tree, and a reaction must survive that.
+    watcher_hooks_dir = (
+        os.environ.get("TOPSAILAI_WEIXIN_WATCHER_HOOKS_DIR")
+        or os.path.join(state_dir, "state_hooks")
+    )
 
     return ListenerConfig(
         state_dir=state_dir,
@@ -573,7 +592,9 @@ def load_config() -> ListenerConfig:
         ac_history_limit=_read_int(
             "TOPSAILAI_WEIXIN_AC_HISTORY_LIMIT", DEFAULT_AC_HISTORY_LIMIT
         ),
-        watcher_enabled=_read_bool("TOPSAILAI_WEIXIN_WATCHER", DEFAULT_WATCHER_ENABLED),
+        watcher_enabled=_read_bool(
+            "TOPSAILAI_WEIXIN_WATCHER_ENABLED", DEFAULT_WATCHER_ENABLED
+        ),
         watcher_interval_s=_read_float(
             "TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S", DEFAULT_WATCHER_INTERVAL_S
         ),
@@ -582,4 +603,14 @@ def load_config() -> ListenerConfig:
             or DEFAULT_WATCHER_TRANSITIONS
         ),
         watcher_state_path=watcher_state_path,
+        watcher_hooks_enabled=_read_bool(
+            "TOPSAILAI_WEIXIN_WATCHER_HOOKS_ENABLED", DEFAULT_WATCHER_HOOKS_ENABLED
+        ),
+        watcher_hooks_dir=watcher_hooks_dir,
+        watcher_hook_timeout_s=_read_float(
+            "TOPSAILAI_WEIXIN_WATCHER_HOOK_TIMEOUT_S", DEFAULT_WATCHER_HOOK_TIMEOUT_S
+        ),
+        watcher_hook_budget_s=_read_float(
+            "TOPSAILAI_WEIXIN_WATCHER_HOOK_BUDGET_S", DEFAULT_WATCHER_HOOK_BUDGET_S
+        ),
     )

@@ -130,14 +130,95 @@ def test_a_transition_is_reported_once():
 
 
 def test_an_unconfigured_transition_is_not_reported():
-    rows = [row("wa-1", "waiting_input")]
+    rows = [row("wa-1", "running")]
     recorder = Recorder()
     watcher = ClusterStateWatcher(listing(rows), recorder)
     run(watcher.tick())
 
-    rows[0] = row("wa-1", "running")
+    rows[0] = row("wa-1", "stopped")
     assert run(watcher.tick()) == 0
     assert recorder.reports == []
+
+
+def test_a_new_session_first_observed_in_the_target_state_is_reported():
+    """A session that finishes its first turn inside one poll interval is reported.
+
+    The watcher never sees the previous state, so the state it appears in is
+    matched against the target of each configured transition instead.
+    """
+    rows = [row("wa-new", "waiting_input")]
+    recorder = Recorder()
+    watcher = ClusterStateWatcher(listing(rows), recorder)
+
+    assert run(watcher.tick()) == 1
+    assert len(recorder.reports) == 1
+    assert "new session -> waiting for input" in recorder.reports[0]
+
+    # The same state again is not a new report.
+    assert run(watcher.tick()) == 0
+    assert len(recorder.reports) == 1
+
+
+def test_a_new_session_first_observed_running_is_a_silent_baseline():
+    rows = [row("wa-new", "running")]
+    recorder = Recorder()
+    watcher = ClusterStateWatcher(listing(rows), recorder)
+
+    assert run(watcher.tick()) == 0
+    assert recorder.reports == []
+
+
+def test_a_restart_does_not_re_report_a_known_session(tmp_path):
+    """The persisted state file is the restart baseline."""
+    path = tmp_path / "watcher.json"
+    rows = [row("wa-1", "waiting_input")]
+    first = ClusterStateWatcher(listing(rows), Recorder(), state_path=str(path))
+    assert run(first.tick()) == 1
+
+    recorder = Recorder()
+    second = ClusterStateWatcher(listing(rows), recorder, state_path=str(path))
+    assert run(second.tick()) == 0
+    assert recorder.reports == []
+
+
+def test_a_reported_transition_runs_the_bound_hooks():
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    calls = []
+
+    def run_hooks(transition, payload):
+        calls.append((transition, payload))
+        return 1
+
+    watcher = ClusterStateWatcher(listing(rows), recorder, run_hooks=run_hooks)
+    run(watcher.tick())
+
+    rows[0] = row("wa-1", "waiting_input")
+    assert run(watcher.tick()) == 1
+    assert len(calls) == 1
+    transition, payload = calls[0]
+    assert transition == "running_to_waiting_input"
+    assert payload["session_id"] == "wa-1"
+    assert payload["previous_state"] == "running"
+    assert payload["state"] == "waiting_input"
+    assert "running -> waiting for input" in payload["report"]
+    assert watcher.stats["hook_dispatches"] == 1
+
+
+def test_a_raising_hook_does_not_change_the_report_outcome():
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+
+    def run_hooks(_transition, _payload):
+        raise RuntimeError("hook runner exploded")
+
+    watcher = ClusterStateWatcher(listing(rows), recorder, run_hooks=run_hooks)
+    run(watcher.tick())
+
+    rows[0] = row("wa-1", "waiting_input")
+    assert run(watcher.tick()) == 1
+    assert len(recorder.reports) == 1
+    assert watcher.stats["reports"] == 1
 
 
 def test_a_changed_generation_is_a_new_subject_not_a_transition():

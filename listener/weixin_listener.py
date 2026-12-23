@@ -54,6 +54,7 @@ from rotating_log import RotatingLog
 from session_history import SessionHistory
 from slash_commands import run_cluster_command
 from state import ListenerState, RecentMessage
+from state_hooks import StateHookRunner
 from topsailai_cli_agent import CliAgentConfig, TopsailAICliAgent
 from weixin_adapter import InboundMessage, SessionExpired, WeixinAdapter
 from weixin_media import MediaStore
@@ -229,6 +230,18 @@ class Listener:
         # no second socket, service or systemd unit is introduced. The own
         # session id is resolved at report time, because the CLI-agent layer
         # records it after the listener starts.
+        #
+        # A reaction script is bound to a transition by the directory it sits
+        # in, so adding one is a new file under the hooks root rather than an
+        # edit here. The runner is injected, so the watcher stays free of
+        # subprocess knowledge and a test can observe the dispatch.
+        self._state_hooks = StateHookRunner(
+            root=config.watcher_hooks_dir,
+            timeout_s=config.watcher_hook_timeout_s,
+            budget_s=config.watcher_hook_budget_s,
+            enabled=config.watcher_hooks_enabled,
+            log=log.write,
+        )
         self._watcher = ClusterStateWatcher(
             read_list=self._read_cluster_list,
             deliver=self._deliver_cluster_report,
@@ -236,6 +249,7 @@ class Listener:
             interval_s=config.watcher_interval_s,
             state_path=config.watcher_state_path,
             log=log.write,
+            run_hooks=self._state_hooks.run,
         )
         self._pending = deque()
         self._pending_event = asyncio.Event()
@@ -366,14 +380,20 @@ class Listener:
             await self._bridge.start()
             self._log.write(f"bridge listening on {self._config.socket_path}")
             self._progress.start()
-            self._watcher.start()
+            # The switch is honoured here: a disabled watcher must not poll at
+            # all, because a poll that still runs would report transitions the
+            # operator asked not to receive.
+            if self._config.watcher_enabled:
+                self._watcher.start()
+            else:
+                self._log.write("cluster state watcher disabled by configuration")
             self._worker = asyncio.create_task(self._deliver_forever())
             try:
                 await self._login()
                 await self._poll_forever()
             finally:
                 await self._stop_worker()
-                self._watcher.stop()
+                await self._watcher.stop()
                 await self._progress.stop()
                 await self._bridge.stop()
                 self._release_agent()

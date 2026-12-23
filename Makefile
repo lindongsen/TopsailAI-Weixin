@@ -72,6 +72,7 @@ PAYLOAD_LISTENER := \
 	listener/session_history.py \
 	listener/slash_commands.py \
 	listener/state.py \
+	listener/state_hooks.py \
 	listener/topsailai_cli_agent.py \
 	listener/weixin_adapter.py \
 	listener/weixin_listener.py \
@@ -101,7 +102,8 @@ PAYLOAD_DOCS := \
 	docs/Deployment.md \
 	docs/Environment_Variables.md \
 	docs/PRD.md \
-	docs/DEVELOPMENT.md
+	docs/DEVELOPMENT.md \
+	docs/State_Hooks.md
 
 PAYLOAD_DATA := \
 	README.md \
