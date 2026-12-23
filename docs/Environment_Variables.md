@@ -71,6 +71,11 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_AC_TIMEOUT_S` | float | `30` | How long one `/ac` command may take before it is reported as still running |
 | `TOPSAILAI_WEIXIN_AC_OUTPUT_MAX_CHARS` | int | `3500` | Cap on the visible text returned for one `/ac` command |
 | `TOPSAILAI_WEIXIN_AC_HISTORY_LIMIT` | int | `2000` | tmux scrollback bound for the `/ac` pane, so the session cannot grow without limit |
+| `TOPSAILAI_WEIXIN_WATCHER_ENABLED` | bool | `1` | Enable the resident cluster state watcher that polls `agent-cluster-cli list --json` and delivers state-change reports through the bridge; set to `0` to disable |
+| `TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S` | float | `10` | Polling interval for the cluster state watcher, in seconds; the value is clamped to the range 2–3600 |
+| `TOPSAILAI_WEIXIN_WATCHER_TRANSITIONS` | csv | `running_to_waiting_input` | Comma-separated list of state transitions to report, in the form `<previous>_to_<new>`; only transitions in this list are reported |
+| `TOPSAILAI_WEIXIN_WATCHER_STATE_PATH` | path | `<state>/cluster_watcher.json` | Bounded state file the watcher uses to persist the last observed state across restarts; the oldest entries are dropped beyond the bound |
+`TOPSAILAI_WEIXIN_WATCHER_*` variables configure the resident cluster state watcher. The watcher polls `agent-cluster-cli list --json` at a bounded interval and delivers state-change reports through the bridge socket. This replaces the interactive `agent-cluster-cli watch -t` command, which cannot run unattended because any keypress ends it, including a command the agent sends to the tmux REPL. The watcher is enabled by default and survives listener restarts without requiring a terminal session.
 
 The `/ac` command names are names, not paths, because the REPL is normally
 installed on the operator's PATH and a name keeps the configuration portable. The

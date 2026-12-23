@@ -61,3 +61,29 @@ The split lives in `listener/weixin_adapter.py`:
   changes, adjust this constant; the chunking adapts automatically.
 - The split is applied at the adapter boundary, so every outbound text path
   (reply tool, notice hook, send CLI) benefits from it.
+
+## Why does the resident cluster state watcher exist?
+
+### Symptom
+
+The operator wants to receive a WeChat message whenever an Agent Cluster session transitions from `running` to `waiting_input`, but the interactive `agent-cluster-cli watch -t` command cannot run unattended.
+
+### Root cause
+
+The `watch -t` command is designed for interactive use: any keypress ends it, including a command the agent sends to the tmux REPL. It cannot run as a background process or survive a terminal session.
+
+### Fix
+
+The bridge owns a resident state-change watcher that polls `agent-cluster-cli list --json` at a bounded interval and delivers transition reports through the bridge socket. The watcher survives listener restarts and does not depend on a terminal session.
+
+The watcher is enabled by default and reports only transitions from `running` to `waiting_input` whose generation has not changed, because a generation change is a replacement, not a state transition. The first observation is a baseline and suppresses all transitions until the second observation, so a restart does not flood the operator with false transitions.
+
+### Usage notes
+
+- The watcher is configured through the `TOPSAILAI_WEIXIN_WATCHER_*` environment variables documented in `Environment_Variables.md`.
+- The watcher is implemented in `listener/cluster_state_watcher.py` and is wired into the listener lifecycle in `listener/weixin_listener.py`.
+- The watcher is part of the S-07 boundary documented in `Contract.md`.
+- The byte budget is a code constant (`MAX_TEXT_BYTES`). If the platform limit
+  changes, adjust this constant; the chunking adapts automatically.
+- The split is applied at the adapter boundary, so every outbound text path
+  (reply tool, notice hook, send CLI) benefits from it.

@@ -110,6 +110,14 @@ busy agent is never interrupted mid-turn. A refusal, a delivery failure, a
 failed listing query, or a timeout all fall back to the signal form. A failed
 stop never blocks the rest of shutdown.
 
+### The resident cluster state watcher replaces the interactive `watch -t`
+
+The interactive `agent-cluster-cli watch -t` command cannot run unattended: any keypress ends it, including a command the agent sends to the tmux REPL. For resident state-change notifications, the bridge owns a watcher that polls `agent-cluster-cli list --json` at a bounded interval and delivers transition reports through the bridge socket. The watcher survives listener restarts and does not depend on a terminal session.
+
+The watcher is enabled by default and reports only transitions from `running` to `waiting_input` whose generation has not changed, because a generation change is a replacement, not a state transition. The first observation is a baseline and suppresses all transitions until the second observation, so a restart does not flood the operator with false transitions. The state file is bounded and the oldest entries are dropped beyond the bound.
+
+The watcher is implemented in `listener/cluster_state_watcher.py` and is wired into the listener lifecycle in `listener/weixin_listener.py`. It is configured through the `TOPSAILAI_WEIXIN_WATCHER_*` environment variables documented in `Environment_Variables.md`.
+
 ### Accidental messages are refused before they cost a turn
 
 A message that is only one character, or one word of a space-delimited language,

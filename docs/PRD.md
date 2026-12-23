@@ -57,6 +57,7 @@ An accepted text message whose whole content equals one of a configurable list o
 - Let an agent send a bounded image, video, or file from an approved local directory to an existing WeChat conversation without receiving the bot token, and provide default file fallback for every kind while native bot voice rendering is unavailable.
 - Let an allowlisted operator drive one persistent interactive Agent Cluster REPL through `/ac`, so interactive scope survives between commands and the visible result returns to the conversation.
 - Refuse an accepted text message that is only one character or one word, and say so, so an accidental send never costs an agent turn.
+- Let the bridge deliver a resident state-change notification channel that survives restarts and does not depend on a terminal session, replacing the interactive `agent-cluster-cli watch -t` command which cannot run unattended.
 
 ## Non-goals
 
@@ -82,6 +83,7 @@ As the WeChat bot owner, I want accepted messages to operate one headless Topsai
 | PRD-M03 | Slash commands answered locally through the Agent Cluster CLI | In progress | listener |
 | PRD-M04 | Persistent interactive Agent Cluster REPL driven by `/ac` | In progress | listener |
 | PRD-M05 | Secure outbound media delivery with default file fallback | In progress | listener and tools |
+| PRD-M06 | Resident cluster state watcher for WeChat notifications | In progress | listener |
 
 ## Priority
 
@@ -209,5 +211,13 @@ Must have.
 - Given the blocked-text configuration is empty or unset, then the default list `cd,ls,list,lb` applies, so the rule is never silently disabled.
 - Given the blocked-text rule is disabled by configuration, then a blocked text is delivered as before.
 - Given a message is refused, then the log records the sender, the classification, the length, and the kind, and never the message text.
+- Given the cluster state watcher is enabled, when a session transitions from `running` to `waiting_input`, then the bridge delivers a report through the bridge socket and the operator receives a WeChat message.
+- Given the cluster state watcher is enabled, when the listener restarts, then the watcher resumes polling and delivers transitions without requiring a terminal session.
+- Given the cluster state watcher is enabled, when a session's generation changes, then the watcher suppresses the transition report, because a generation change is a replacement, not a state transition.
+- Given the cluster state watcher is enabled, when the first observation is taken, then the watcher records the baseline and suppresses all transitions until the second observation, so a restart does not flood the operator with false transitions.
+- Given the cluster state watcher is enabled, when a session's state is `waiting_input` at baseline, then the watcher does not report it, because only transitions from `running` to `waiting_input` are reported.
+- Given the cluster state watcher is enabled, when the state file exceeds its bound, then the oldest entries are dropped and the file stays bounded across restarts.
+- Given the cluster state watcher is enabled, when a poll fails, then the watcher keeps its baseline and does not report false transitions, and the failure is logged.
+- Given the cluster state watcher is disabled, then no polling occurs and no state-change reports are delivered.
 - Given the refusal reply cannot be sent, then the failure is recorded and the poll loop keeps running.
 - Contract impact: S-01 defines latest-session exclusivity, inbound content translation and quote diagnostics; S-02 defines the mid-turn reply boundary; S-03 defines the Agent Cluster CLI argv command boundary; S-04 defines the persistent interactive REPL boundary that `/ac` uses.

@@ -24,6 +24,7 @@ This document defines the boundary between the WeChat iLink bridge and TopsailAI
 | S-04 | WeChat iLink bridge | Agent Cluster interactive REPL | Bridge to cluster REPL | Agent Cluster CLI |
 | S-05 | WeChat iLink bridge | WeChat iLink media transport | Bridge to WeChat | WeChat bridge |
 | S-06 | WeChat iLink bridge | Weixin failover component | Bridge to failover configuration | Weixin failover |
+| S-07 | WeChat iLink bridge | Agent Cluster state watcher | Bridge to cluster | WeChat bridge |
 
 ## S-01 TopsailAI CLI boundary
 
@@ -301,6 +302,23 @@ The workspace listing row is readiness evidence. Measured on 2026-11-24 against 
 
 As separately verified from `topsailai workspace kill --help` on 2026-11-24, the public CLI stops one exact persisted process instance with `topsailai workspace kill <session_id> -g <process_generation> --json`. The bridge must persist both the generated session identifier and the positive listing generation, use both during listener shutdown, and clear its target record only after successful termination or public confirmation that no process remains.
 
+## S-07 Agent Cluster state watcher boundary
+
+The bridge owns a resident state-change watcher that polls `agent-cluster-cli list --json` and delivers transition reports through the bridge socket. This replaces the interactive `agent-cluster-cli watch -t` command, which cannot run unattended because any keypress ends it, including a command the agent sends to the tmux REPL.
+
+Direction: bridge to cluster. The bridge is the only caller; the cluster never calls back into the bridge through this seam.
+
+Transport class: a local subprocess started with an argv array and `shell=False`, invoked at a bounded interval. The binary path is resolved from configuration, never from `PATH` alone, because the service PATH does not contain the cluster installation directory.
+
+Exchanged semantics: the watcher reads the cluster's documented `--json` output and builds a transition report from named fields. A transition is reported only when a session's state changes from `running` to `waiting_input` and its generation has not changed, because a generation change is a replacement, not a state transition. The report carries the session identifier, the previous state, the new state, and the display name.
+
+Error behavior: a non-zero exit, a timeout, or a missing binary is a poll failure. The watcher keeps its baseline and does not report false transitions, and the failure is logged. A malformed JSON document is also a failure: the watcher reports it and MUST NOT forward the raw payload as if it were a valid listing.
+
+Timeout principle: every invocation carries a bounded timeout shorter than the listener's responsiveness budget, so a hung CLI call cannot stall the long poll. No invocation uses a streaming mode such as `--follow`, because a stream would block the listener indefinitely.
+
+Ownership: the Agent Cluster CLI owns endpoint connection state, session inventory, provider reads, and command results. The bridge owns the watcher lifecycle, the transition detection, the report formatting, and delivery of the report into the conversation.
+
+Forbidden crossings: the bridge MUST NOT import cluster internal modules, MUST NOT open a cluster socket or database directly, MUST NOT reproduce cluster inventory, session, or provider logic locally, and MUST NOT expose a command that the cluster does not provide. The watcher MUST NOT use the interactive `watch -t` command, because it cannot run unattended.
 ## Ownership and invariants
 
 - TopsailAI owns agent lifecycle, session identity, process trees, runtime transport, and control semantics.
@@ -324,3 +342,4 @@ As separately verified from `topsailai workspace kill --help` on 2026-11-24, the
 - No shell interpretation of a WeChat message: cluster argv commands run from an argv array with `shell=False`, and `/ac` text is pasted literally into the REPL rather than interpreted by a shell.
 - No argv cluster command that runs arbitrary machine commands or launches an agent. `/ac` is not an argv command: it types text into a REPL whose own endpoint policy decides what `!` may run, and it never launches an agent.
 - No destructive cluster argv command without a bridge-owned, single-use, sender-bound confirmation code. `/ac stop` is not an argv command: its confirmation prompt belongs to the REPL, and the bridge surfaces that prompt without answering it.
+- No Agent Cluster state watcher that uses the interactive `watch -t` command, because it cannot run unattended. The resident watcher MUST poll `agent-cluster-cli list --json` and deliver through the bridge socket.
