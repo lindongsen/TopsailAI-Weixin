@@ -96,7 +96,9 @@ PAYLOAD_SCRIPTS := \
 	scripts/service-preflight.sh \
 	scripts/login.sh \
 	scripts/start.sh \
-	scripts/test.sh
+	scripts/test.sh \
+	scripts/weixin_inject.py \
+	scripts/weixin_send.py
 
 PAYLOAD_DOCS := \
 	docs/Contract.md \
