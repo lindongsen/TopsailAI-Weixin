@@ -21,6 +21,7 @@ from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from reply_cache import deliver_or_cache
 from state import ListenerState
 
 MAX_REQUEST_BYTES = 64 * 1024
@@ -300,7 +301,7 @@ class BridgeServer:
             }
 
         try:
-            await self._send_text(user_id, text)
+            await deliver_or_cache(self._state, self._send_text, user_id, text)
         except Exception as error:
             self._state.set_error(f"send failed: {type(error).__name__}: {error}")
             return {"ok": False, "error": f"send failed: {error}"}
@@ -523,7 +524,7 @@ class BridgeServer:
             }
 
         try:
-            await self._send_text(user_id, text)
+            await deliver_or_cache(self._state, self._send_text, user_id, text)
         except Exception as error:
             # The claim was taken before the send, so a failed send would drop
             # the answer: the next hook in the same turn finds no marker and
@@ -601,7 +602,7 @@ class BridgeServer:
             }
 
         try:
-            await self._send_text(user_id, text)
+            await deliver_or_cache(self._state, self._send_text, user_id, text)
         except Exception as error:
             # The marker was never consumed, so a failed send needs no restore:
             # the next agent, and a retry of this one, still find the recipient.
@@ -740,7 +741,9 @@ class BridgeServer:
             }
 
         try:
-            await self._send_text(user_id, f"{prefix}{text}")
+            await deliver_or_cache(
+                self._state, self._send_text, user_id, f"{prefix}{text}"
+            )
         except Exception as error:
             self._state.set_error(f"{label} failed: {type(error).__name__}: {error}")
             return {"ok": False, "error": f"{label} failed: {error}", "to": user_id}

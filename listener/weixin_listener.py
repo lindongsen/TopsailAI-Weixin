@@ -50,6 +50,7 @@ from inbound_validation import (
 from instance_lock import InstanceLock
 from message_index import MessageIndex
 from progress import ProgressReporter, format_stage
+from reply_cache import ReplyCache, deliver_or_cache
 from rotating_log import RotatingLog
 from session_history import SessionHistory
 from slash_commands import run_cluster_command
@@ -121,7 +122,10 @@ class Listener:
             max_entries=config.context_tokens_max,
             enabled=config.context_tokens_enabled,
         )
-        self._state = ListenerState(_token_store=self._context_store)
+        self._state = ListenerState(
+            _token_store=self._context_store,
+            _reply_cache=ReplyCache(max_entries=config.failed_reply_max),
+        )
         self._state.restore_context(self._context_store.tokens())
         self._adapter = WeixinAdapter(
             token_path=config.token_path,
@@ -745,7 +749,9 @@ class Listener:
             f"answered command from {message.user_id}: {message.text.split()[0]}"
         )
         try:
-            await self._send_text(message.user_id, reply)
+            await deliver_or_cache(
+                self._state, self._send_text, message.user_id, reply
+            )
         except Exception as error:
             # A failed reply must not abort the poll loop; the operator simply
             # sees nothing, so the failure is recorded for diagnosis.
@@ -781,7 +787,9 @@ class Listener:
             f"kind={message.kind}"
         )
         try:
-            await self._send_text(
+            await deliver_or_cache(
+                self._state,
+                self._send_text,
                 message.user_id,
                 reply_for_reason(
                     reason,

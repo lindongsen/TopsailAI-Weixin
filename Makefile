@@ -68,6 +68,7 @@ PAYLOAD_LISTENER := \
 	listener/pipe_writer.py \
 	listener/progress.py \
 	listener/qr_render.py \
+	listener/reply_cache.py \
 	listener/rotating_log.py \
 	listener/session_history.py \
 	listener/slash_commands.py \

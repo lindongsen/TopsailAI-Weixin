@@ -136,6 +136,10 @@ Must have.
 - Given the automatic notice and final-answer hooks run on a turn that no WeChat conversation started, then they send nothing, because the operator fallback applies only to the mid-turn reply.
 - Given a mid-turn reply is delivered, then its text begins with `💬 [Reply] `, so the operator can tell it from the final answer, which arrives unprefixed.
 - Given a mid-turn reply is exactly at the documented text limit, then it is accepted, because the reply marker is added after the length check.
+- Given a reply fails with a transient transport error such as `prepare failed`, then the reply is kept in a bounded FIFO cache instead of being lost, and the failure is still reported to the caller.
+- Given the next reply attempt arrives, then the cached replies are retried first, oldest first, before the new reply is sent, and each is removed once delivered; a send failure stops the flush, so a newer reply never overtakes an older one.
+- Given the cache is full, then the oldest cached reply is dropped to make room for the new one, and the bound is configurable with a default of 100 entries.
+- Given a cached reply is delivered by a retry of the same text, then the flush does not send it a second time.
 - Given an allowlisted sender sends a message whose first non-whitespace character is `/`, when the listener handles it, then the message is dispatched as a command and is never delivered to the agent.
 - Given a non-allowlisted sender sends a `/` command, then the message is dropped before dispatch and no cluster subprocess runs.
 - Given `/list`, then the bridge runs the cluster `list --json` subcommand once and replies with a short summary followed by one readable block per active session, and endpoints with no sessions are summarized instead of rendered as empty sessions.

@@ -1237,7 +1237,12 @@ def test_a_failed_hook_does_not_starve_the_next_hook(tmp_path):
     assert second["ok"] is True
     assert second["sent"] is True
     assert second["to"] == "user-a"
-    assert succeeding.calls == [("user-a", "manager answer")]
+    # The failed answer is no longer lost: it is cached and resent in order
+    # before the new answer, so the operator sees both.
+    assert succeeding.calls == [
+        ("user-a", "member answer"),
+        ("user-a", "manager answer"),
+    ]
 
 
 def test_two_successful_hooks_deliver_exactly_one_message(tmp_path):

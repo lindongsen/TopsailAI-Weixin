@@ -33,6 +33,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_CONTEXT_TOKENS_PATH` | path | `<gateway>/context.tokens.json` under the service, `<state>/context.tokens.json` from a checkout | Owner-only bounded store for the persisted conversation context tokens |
 | `TOPSAILAI_WEIXIN_CONTEXT_TOKENS_MAX` | int | `200` | Maximum persisted conversation context tokens; the least recently used entry is dropped beyond this bound |
 | `TOPSAILAI_WEIXIN_QUEUE_MAX` | int | `100` | Pending inbound messages before new ones are dropped |
+| `TOPSAILAI_WEIXIN_FAILED_REPLY_MAX` | int | `100` | Maximum replies kept after a transient send failure (for example `prepare failed`); they are resent in order once a later send succeeds, and the oldest entry is dropped when the bound is exceeded |
 | `TOPSAILAI_WEIXIN_PROGRESS` | bool | `1` | Send progress notices into the conversation |
 | `TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S` | float | `300` | Seconds during which the two per-message receipts (`Message received.` and `Message delivered to the agent.`) are sent at most once per conversation, so a burst of messages does not flood the chat; `0` disables the throttle |
 | `TOPSAILAI_WEIXIN_SHORT_MESSAGE_GUARD` | bool | `1` | Refuse an inbound text message that is only one character or one word, or that exactly matches a configured blocked text, so an accidental send never costs an agent turn; set to `0` to deliver every message |

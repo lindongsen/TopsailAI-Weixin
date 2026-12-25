@@ -18,6 +18,8 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from reply_cache import ReplyCache
+
 MAX_RECENT_MESSAGES = 200
 MAX_CONTEXT_TOKENS = 200
 
@@ -61,6 +63,11 @@ class ListenerState:
     # store that is present only ever observes writes: the in-memory map stays
     # the authority for a lookup, so a broken file cannot change behaviour.
     _token_store: Any = None
+    # Replies that a transient send failure would otherwise lose. It lives on
+    # the shared state because the bridge and the listener both send replies
+    # and must see one cache: a failure recorded by the bridge is retried by
+    # whichever path next proves the channel works.
+    _reply_cache: ReplyCache = field(default_factory=ReplyCache)
 
     def remember_context(self, user_id: str, context_token: str) -> None:
         """Cache the reply token for one conversation.
@@ -202,6 +209,44 @@ class ListenerState:
         with self._lock:
             return self._pending_reply
 
+    def cache_failed_reply(self, user_id: str, text: str) -> int:
+        """Keep one reply that a transient send failure would otherwise lose.
+
+        The cache is bounded and shared by every send path, so a failure
+        recorded here is retried by whichever path next proves the channel
+        works. The oldest entry is dropped when the bound is exceeded.
+
+        Args:
+            user_id (str): The WeChat user the reply was addressed to.
+            text (str): The reply text that could not be sent.
+
+        Returns:
+            int: How many oldest entries were dropped to make room.
+        """
+        with self._lock:
+            return self._reply_cache.add(user_id, text)
+
+    def note_reply_delivered(self, user_id: str, text: str) -> bool:
+        """Drop a cached reply whose text was just delivered by a retry.
+
+        Args:
+            user_id (str): The WeChat user the reply was addressed to.
+            text (str): The reply text that was just delivered.
+
+        Returns:
+            bool: True when a matching cached entry was removed.
+        """
+        with self._lock:
+            return self._reply_cache.note_delivered(user_id, text)
+
+    def reply_cache(self) -> ReplyCache:
+        """Return the shared failed-reply cache.
+
+        Returns:
+            ReplyCache: The cache the bridge and the listener both use.
+        """
+        return self._reply_cache
+
     def add_recent(self, message: RecentMessage) -> None:
         """Append one inbound message, dropping the oldest when full.
 
@@ -273,4 +318,7 @@ class ListenerState:
                 "account_id": self.account_id,
                 "last_error": self.last_error,
                 "has_pending_reply": bool(self._pending_reply),
+                # Only the count is reported: the cached text is the operator's
+                # own conversation, and a status read must not disclose it.
+                "failed_replies": self._reply_cache.count(),
             }

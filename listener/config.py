@@ -39,6 +39,10 @@ DEFAULT_MESSAGE_INDEX_MAX = 200
 DEFAULT_CONTEXT_TOKENS_MAX = 200
 DEFAULT_CONTEXT_TOKENS_ENABLED = True
 DEFAULT_QUEUE_MAX = 100
+# Replies that a transient send failure would otherwise lose are kept in a
+# bounded FIFO and resent once the channel answers again. The bound keeps the
+# buffer small; the oldest entry is dropped when it is exceeded.
+DEFAULT_FAILED_REPLY_MAX = 100
 DEFAULT_PROGRESS_ENABLED = True
 # The two per-message receipts (received / delivered) are sent at most once per
 # conversation inside this window, so a burst of messages from the operator does
@@ -137,6 +141,9 @@ class ListenerConfig:
     restart_backoff_s: float = DEFAULT_RESTART_BACKOFF_S
     graceful_wait_s: float = DEFAULT_GRACEFUL_WAIT_S
     queue_max: int = DEFAULT_QUEUE_MAX
+    # Bound of the failed-reply cache: replies that a transient send failure
+    # would otherwise lose are kept here and resent once the channel recovers.
+    failed_reply_max: int = DEFAULT_FAILED_REPLY_MAX
     progress_enabled: bool = DEFAULT_PROGRESS_ENABLED
     # Seconds during which a receipt already sent to a conversation is not sent
     # again. Zero disables the throttle, so every receipt is sent as before.
@@ -523,6 +530,9 @@ def load_config() -> ListenerConfig:
             "TOPSAILAI_WEIXIN_GRACEFUL_WAIT_S", DEFAULT_GRACEFUL_WAIT_S
         ),
         queue_max=_read_int("TOPSAILAI_WEIXIN_QUEUE_MAX", DEFAULT_QUEUE_MAX),
+        failed_reply_max=_read_int(
+            "TOPSAILAI_WEIXIN_FAILED_REPLY_MAX", DEFAULT_FAILED_REPLY_MAX
+        ),
         progress_enabled=_read_bool(
             "TOPSAILAI_WEIXIN_PROGRESS", DEFAULT_PROGRESS_ENABLED
         ),
