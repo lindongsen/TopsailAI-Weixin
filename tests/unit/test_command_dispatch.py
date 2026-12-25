@@ -140,7 +140,11 @@ def cli(monkeypatch):
 
 
 def _dispatcher(
-    status_provider=None, ttl_s=120.0, sessions_provider=None, who_provider=None
+    status_provider=None,
+    ttl_s=120.0,
+    sessions_provider=None,
+    who_provider=None,
+    load_provider=None,
 ) -> CommandDispatcher:
     """Build a dispatcher with an isolated confirmation store.
 
@@ -149,6 +153,7 @@ def _dispatcher(
         ttl_s (float): Confirmation lifetime.
         sessions_provider (callable, optional): Async `/sessions` source.
         who_provider (callable, optional): Async `/who` source.
+        load_provider (callable, optional): Async `/load` source.
 
     Returns:
         CommandDispatcher: The dispatcher under test.
@@ -160,6 +165,7 @@ def _dispatcher(
         status_provider=status_provider,
         sessions_provider=sessions_provider,
         who_provider=who_provider,
+        load_provider=load_provider,
         ttl_s=ttl_s,
     )
 
@@ -676,6 +682,65 @@ def test_listener_who_text_reports_a_missing_role_file(tmp_path):
     assert "role: not reported" in reply
     assert "primary" not in reply
 
+
+
+def test_load_command_uses_the_injected_provider():
+    """`/load` answers from the host source, never from the cluster."""
+    async def provider():
+        return "host load\nload: 0.50 0.75 1.00 (1/5/15)"
+
+    dispatcher = _dispatcher(load_provider=provider)
+    reply = _handle(dispatcher, "/load")
+
+    assert reply == "host load\nload: 0.50 0.75 1.00 (1/5/15)"
+
+
+def test_load_command_reports_missing_provider():
+    """A bridge without a load source says so instead of answering nothing."""
+    dispatcher = _dispatcher()
+    reply = _handle(dispatcher, "/load")
+
+    assert "unavailable" in reply
+
+
+def test_load_command_rejects_arguments():
+    """`/load` takes no argument, so an extra word is an error."""
+    async def provider():
+        return "host load"
+
+    dispatcher = _dispatcher(load_provider=provider)
+    reply = _handle(dispatcher, "/load extra")
+
+    assert reply == "Usage: /load"
+
+
+def test_load_command_runs_no_cluster_subprocess(cli):
+    """`/load` is local, so it must never spawn the cluster CLI."""
+    async def provider():
+        return "host load"
+
+    dispatcher = _dispatcher(load_provider=provider)
+    _handle(dispatcher, "/load")
+
+    assert cli().calls == []
+
+
+def test_load_command_is_listed_in_help():
+    """The operator must be able to discover the command from `/help`."""
+    assert "/load" in slash_commands.help_text()
+
+
+def test_listener_load_text_renders_the_host_load(tmp_path):
+    """The listener's `/load` source renders a bounded reading of this host."""
+    listener = _listener(tmp_path)
+
+    reply = asyncio.run(listener._load_text())
+
+    assert reply.startswith("host load\n")
+    assert "load: " in reply
+    assert "cores: " in reply
+    assert "memory: " in reply
+    assert "disk /: " in reply
 
 def test_injected_message_reaches_the_delivery_queue(tmp_path):
     """An injected message must be queued exactly like a real inbound message."""

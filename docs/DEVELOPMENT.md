@@ -175,6 +175,22 @@ The listing is the only liveness authority; a second call reads the counters
 that survive the process, and a failure of that call is reported beside the
 counters and never changes the verdict.
 
+### Load is read from the kernel, never from a shell
+
+`/load` reports the machine this bridge runs on: uptime and load average, core
+count and load per core, memory and swap, root filesystem usage, and memory
+pressure. It is a local command, so it runs no subprocess and never reaches the
+agent.
+
+Every probe reads a portable Linux interface — `/proc/loadavg`, `/proc/uptime`,
+`/proc/meminfo`, `/proc/pressure/memory`, `os.cpu_count`, `os.statvfs("/")` —
+and all of them share one deadline, `TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S`. A probe
+that does not finish in time is reported as unfinished, never as a zero
+reading, and a value the kernel did not report is named `not reported`. Memory
+pressure is optional: a kernel without `/proc/pressure/memory` simply omits
+that line. Only aggregate counters are read, so no process command line, host
+secret, address, or credential can appear in the reply.
+
 ### Commands are executed as data, never as a shell
 
 The cluster CLI is invoked with an argv array and no shell, so shell

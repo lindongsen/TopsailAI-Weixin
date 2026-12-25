@@ -55,6 +55,7 @@ An accepted text message whose whole content equals one of a configurable list o
 - Let an allowlisted operator ask `/status` and learn the state of the agent this listener launched, including whether that reading is stale or unknown, and what that agent has consumed and is doing.
 - Let an allowlisted operator ask `/sessions` and see the most recent sessions this listener launched, newest first, including sessions that have already stopped.
 - Let an allowlisted operator ask `/who` and learn which machine this bridge runs on and which failover role it holds, without calling the cluster or the agent.
+- Let an allowlisted operator ask `/load` and learn the load of the machine this bridge runs on — uptime, load average, cores, memory, swap, root disk, and memory pressure — without calling the cluster or the agent.
 - Preserve inbound content the operator actually sent: a quoted message reaches the agent as readable text ahead of the operator's own comment, and an image or file reaches the agent as a usable local file rather than a placeholder.
 - Let an agent send a bounded image, video, or file from an approved local directory to an existing WeChat conversation without receiving the bot token, and provide default file fallback for every kind while native bot voice rendering is unavailable.
 - Let an allowlisted operator drive one persistent interactive Agent Cluster REPL through `/ac`, so interactive scope survives between commands and the visible result returns to the conversation.
@@ -165,6 +166,10 @@ Must have.
 - Given `/who`, then the reply names the host, the primary IPv4 address, the operating system, and the failover role in at most four short lines, and it runs no cluster subprocess and delivers nothing to the agent.
 - Given `/who` and a failover configuration that names a role, then the reply reports that role, and it never echoes any other value from that file.
 - Given `/who` and a missing or unreadable failover configuration, then the role is reported as not reported and never as primary.
+- Given `/load`, then the reply names the uptime, the 1/5/15 minute load average, the core count with the load per core, memory total/available/used percentage, swap total/used, the root filesystem total/free/used percentage, and the memory pressure when the kernel exposes it, in at most nine short lines, and it runs no cluster subprocess and delivers nothing to the agent.
+- Given `/load` and a kernel that does not expose memory pressure, then the pressure line is reported as not reported and the rest of the reply is unchanged.
+- Given `/load` and a probe that does not finish inside the configured budget, then that reading is reported as not reported and the reply names the probe as timed out, never as zero.
+- Given `/load` and a memory reading at or above the warning threshold, then the reply carries an explicit warning line.
 - Given a session is recorded twice, once at submission and once when its process is resolved, then it appears once with the newest known fields instead of twice.
 - Given the history file is missing or malformed, then the reply reports no recorded session and the bridge still launches normally.
 - Given `/result <command-id>`, then the bridge runs the cluster `status` subcommand, and `/status` runs no cluster subprocess.

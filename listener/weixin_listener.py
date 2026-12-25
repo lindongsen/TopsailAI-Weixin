@@ -42,6 +42,7 @@ from confirmations import ConfirmationStore
 from config import ListenerConfig, load_config
 from context_store import ContextStore
 from host_identity import host_facts, render_who
+from host_load import collect_load, render_load
 from inbound_validation import (
     REASON_BLOCKED_TEXT,
     is_single_special_character,
@@ -226,6 +227,7 @@ class Listener:
             status_provider=self._status_text,
             sessions_provider=self._sessions_text,
             who_provider=self._who_text,
+            load_provider=self._load_text,
             ttl_s=config.cluster_confirm_ttl_s,
             terminal_provider=self._ac_service.run,
         )
@@ -334,6 +336,19 @@ class Listener:
         """
         facts = host_facts(self._config.failover_env_path)
         return render_who(facts)
+
+    async def _load_text(self) -> str:
+        """Render the load of the machine this bridge runs on.
+
+        The probe is bounded by the configured budget, so a stalled kernel read
+        cannot hold the conversation. A reading the kernel did not report is
+        named in the reply, never rendered as zero.
+
+        Returns:
+            str: The `/load` reply text.
+        """
+        facts = collect_load(self._config.load_timeout_s)
+        return render_load(facts)
 
     def _report_stage(self, event: str, detail: str = "") -> None:
         """Queue one supervisor stage for the conversation being served.

@@ -25,6 +25,7 @@ This document defines the boundary between the WeChat iLink bridge and TopsailAI
 | S-05 | WeChat iLink bridge | WeChat iLink media transport | Bridge to WeChat | WeChat bridge |
 | S-06 | WeChat iLink bridge | Weixin failover component | Bridge to failover configuration | Weixin failover |
 | S-07 | WeChat iLink bridge | Agent Cluster state watcher | Bridge to cluster | WeChat bridge |
+| S-08 | WeChat iLink bridge | Local machine kernel counters | Bridge to local host | WeChat bridge |
 
 ## S-01 TopsailAI CLI boundary
 
@@ -322,6 +323,25 @@ Timeout principle: every invocation carries a bounded timeout shorter than the l
 Ownership: the Agent Cluster CLI owns endpoint connection state, session inventory, provider reads, and command results. The bridge owns the watcher lifecycle, the transition detection, the report formatting, and delivery of the report into the conversation.
 
 Forbidden crossings: the bridge MUST NOT import cluster internal modules, MUST NOT open a cluster socket or database directly, MUST NOT reproduce cluster inventory, session, or provider logic locally, and MUST NOT expose a command that the cluster does not provide. The watcher MUST NOT use the interactive `watch -t` command, because it cannot run unattended.
+
+## S-08 Local machine load boundary
+
+`/load` reports the load of the machine this bridge runs on. It reads only aggregate kernel counters, so it is a separate seam from S-01: the forbidden `/proc` crossing in S-01 forbids identifying TopsailAI session *ownership* from a process entry, and this seam reads no process entry at all.
+
+Direction: bridge to local host. The bridge is the only reader; the host never calls back into the bridge through this seam.
+
+Transport class: a local file read of `/proc/loadavg`, `/proc/uptime`, `/proc/meminfo`, and `/proc/pressure/memory`, plus `os.cpu_count` and `os.statvfs` on the root filesystem. The bridge MUST NOT shell out to a tool such as `df`, `free`, or `uptime`, because the service PATH is minimal and an external tool would add a dependency the host may not have.
+
+Exchanged semantics: aggregate counters only — the three load averages, uptime, the core count, memory total and available, swap total and free, root filesystem total and available bytes, and the memory pressure `some`/`full` avg10 values when the kernel exposes PSI. The reply names each reading and never renders a value the kernel did not report as zero, because zero is a real measurement.
+
+Error behavior: a missing, unreadable, or malformed counter is reported as not reported, and one missing reading MUST NOT hide the others. A kernel without PSI is a normal absence, not a failure. A probe that does not finish inside the configured budget is reported as not reported and named as timed out; it MUST NOT be reported as zero and MUST NOT block the reply.
+
+Timeout principle: the budget covers the whole probe, not each file, so a hung read cannot multiply the bound by the number of files. The budget is shorter than the listener's responsiveness budget, so a stalled host cannot stall the long poll.
+
+Ownership: the kernel owns the counters; the bridge owns reading them, bounding the probe, and rendering the reply.
+
+Forbidden crossings: the bridge MUST NOT read a process entry, a command line, an argument, a credential, an IP address, or any host secret through this seam, and MUST NOT shell out to an external tool. This seam MUST NOT be used to identify TopsailAI session ownership, which remains forbidden by S-01.
+
 ## Ownership and invariants
 
 - TopsailAI owns agent lifecycle, session identity, process trees, runtime transport, and control semantics.

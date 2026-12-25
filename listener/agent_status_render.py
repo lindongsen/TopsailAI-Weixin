@@ -22,13 +22,10 @@ and must not become a zero-filled block.
 from agent_status import AgentStatusReport, RuntimeInfo, SessionMetrics
 from chat_format import (
     NOT_REPORTED,
+    SEP,
     abbreviate_count,
     short_workspace,
 )
-
-# The separator used between facts on one line. It matches the vocabulary the
-# cluster listing already uses, so both replies read the same way.
-SEP = " · "
 
 
 def _section(title: str, lines: list[str]) -> str:

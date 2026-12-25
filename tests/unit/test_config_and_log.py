@@ -483,3 +483,27 @@ def test_weixin_env_template_declares_the_watcher_keys():
     assert (
         'TOPSAILAI_WEIXIN_WATCHER_HOOK_BUDGET_S="${TOPSAILAI_WEIXIN_WATCHER_HOOK_BUDGET_S:-30}"'
     ) in env_file
+
+
+def test_load_timeout_defaults_and_is_configurable(monkeypatch):
+    """`/load` has a short default budget and an operator override."""
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S", raising=False)
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_STATE_DIR", "/tmp/state-dir")
+
+    resolved = config.load_config()
+    assert resolved.load_timeout_s == config.DEFAULT_LOAD_TIMEOUT_S
+    assert config.DEFAULT_LOAD_TIMEOUT_S == 2.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S", "0.5")
+    assert config.load_config().load_timeout_s == 0.5
+
+
+def test_weixin_env_template_declares_the_load_timeout():
+    """The template carries the `/load` budget with its default."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    env_path = os.path.join(project_dir, "config", "weixin.env")
+    with open(env_path, "r", encoding="utf-8") as handle:
+        env_file = handle.read()
+    assert (
+        'TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S="${TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S:-2}"'
+    ) in env_file

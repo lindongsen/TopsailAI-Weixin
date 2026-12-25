@@ -93,6 +93,10 @@ DEFAULT_VIDEO_MAX_BYTES = 64 * 1024 * 1024
 # the long poll that keeps the conversation alive.
 DEFAULT_CLUSTER_TIMEOUT_S = 10.0
 DEFAULT_CLUSTER_CONFIRM_TTL_S = 120.0
+# `/load` reads a handful of kernel counters, so its budget is short: a probe
+# that has not answered in two seconds is a stalled host, and the reply must
+# still reach the operator with the gap named.
+DEFAULT_LOAD_TIMEOUT_S = 2.0
 # `/ac` drives an interactive REPL, so the command is named rather than pinned to
 # one absolute path: the operator asked for the default `topsailai2` to work
 # without configuring anything. The name is resolved to an absolute path at use
@@ -169,6 +173,8 @@ class ListenerConfig:
     # The failover env file `/who` reads the role from. It is a path, not a
     # role value: the role stays owned by the failover component.
     failover_env_path: str = DEFAULT_FAILOVER_ENV_PATH
+    # Total budget of one `/load` probe, in seconds.
+    load_timeout_s: float = DEFAULT_LOAD_TIMEOUT_S
     ac_cli_name: str = DEFAULT_AC_CLI_NAME
     ac_tmux_name: str = DEFAULT_AC_TMUX_NAME
     ac_timeout_s: float = DEFAULT_AC_TIMEOUT_S
@@ -587,6 +593,9 @@ def load_config() -> ListenerConfig:
         ),
         cluster_cli_path=cluster_cli_path,
         failover_env_path=failover_env_path,
+        load_timeout_s=_read_float(
+            "TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S", DEFAULT_LOAD_TIMEOUT_S
+        ),
         cluster_timeout_s=_read_float(
             "TOPSAILAI_WEIXIN_CLUSTER_TIMEOUT_S", DEFAULT_CLUSTER_TIMEOUT_S
         ),

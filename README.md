@@ -53,6 +53,13 @@ You can close your laptop and leave. The agent keeps its place in the
 conversation, and the next message you send picks up exactly where you left off.
 Restarting the bridge does not wipe the conversation either.
 
+### Check on your computer from your phone
+
+Ask how the computer is doing and get a short answer in the chat: how long it
+has been running, how busy it is, how much memory is left, and whether the disk
+is filling up. If memory is running short, the answer says so plainly, so you
+know to free something up before the work stalls.
+
 ## What makes it different
 
 - **Your agent keeps its memory.** The conversation lives on your machine, so a

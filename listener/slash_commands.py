@@ -410,6 +410,15 @@ REGISTRY: dict[str, CommandSpec] = {
         build_argv=None,
         kind=KIND_LOCAL,
     ),
+    "load": CommandSpec(
+        name="load",
+        min_args=0,
+        max_args=0,
+        usage="/load",
+        description="Show this machine's load: CPU, memory, swap, disk, pressure.",
+        build_argv=None,
+        kind=KIND_LOCAL,
+    ),
     "stop": CommandSpec(
         name="stop",
         min_args=1,

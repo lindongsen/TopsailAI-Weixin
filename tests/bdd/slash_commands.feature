@@ -223,3 +223,20 @@ Feature: Slash commands
     When the operator sends "/who extra"
     Then the reply is "Usage: /who"
     And the cluster was never called
+
+  Scenario: Load reports this machine without calling the cluster
+    Given the bridge is running
+    When the operator sends "/load"
+    Then the reply starts with "host load"
+    And the reply contains "load: "
+    And the reply contains "cores: "
+    And the reply contains "memory: "
+    And the reply contains "disk /: "
+    And the cluster was never called
+    And the agent received nothing
+
+  Scenario: Load rejects an argument
+    Given the bridge is running
+    When the operator sends "/load extra"
+    Then the reply is "Usage: /load"
+    And the cluster was never called

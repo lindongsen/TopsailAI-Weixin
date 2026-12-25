@@ -20,6 +20,10 @@ fact per line, never from padding.
 # measurement and would be a fabricated reading.
 NOT_REPORTED = "not reported"
 
+# The separator used between facts on one line. It lives here so every reply
+# that groups facts on a line reads the same way.
+SEP = " · "
+
 # Ordered from the largest unit down, so the first match is the right unit.
 _COUNT_UNITS = (
     (1_000_000_000, "B"),
