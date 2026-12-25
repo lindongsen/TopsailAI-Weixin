@@ -69,7 +69,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_AC_CLI_NAME` | string | `topsailai2` | Command name or path of the interactive Agent Cluster REPL that `/ac` drives |
 | `TOPSAILAI_WEIXIN_AC_TMUX_NAME` | string | `tmux` | Command name or path of tmux, which hosts the persistent `/ac` session |
 | `TOPSAILAI_WEIXIN_AC_TIMEOUT_S` | float | `30` | How long one `/ac` command may take before it is reported as still running |
-| `TOPSAILAI_WEIXIN_AC_OUTPUT_MAX_CHARS` | int | `3500` | Cap on the visible text returned for one `/ac` command |
+| `TOPSAILAI_WEIXIN_AC_OUTPUT_MAX_CHARS` | int | `3500` | Cap on the visible text returned for one `/ac` command; an over-long result keeps its head and its tail with a counted elision marker in the middle |
 | `TOPSAILAI_WEIXIN_AC_HISTORY_LIMIT` | int | `2000` | tmux scrollback bound for the `/ac` pane, so the session cannot grow without limit |
 | `TOPSAILAI_WEIXIN_WATCHER_ENABLED` | bool | `1` | Enable the resident cluster state watcher that polls `agent-cluster-cli list --json` and delivers state-change reports through the bridge; set to `0` to disable |
 | `TOPSAILAI_WEIXIN_WATCHER_INTERVAL_S` | float | `10` | Polling interval for the cluster state watcher, in seconds; the value is clamped to the range 2–3600 |

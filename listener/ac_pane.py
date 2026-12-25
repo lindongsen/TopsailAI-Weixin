@@ -22,7 +22,14 @@ Three measured facts shape the rules here:
 
 import re
 
-TRUNCATION_MARKER = "\n... [output truncated]"
+# A capped result is cut in the middle, so the head and the tail of a long
+# command output both survive. The marker names how many characters were
+# dropped, because a shortened result must never look complete.
+TRUNCATION_MARKER_TEMPLATE = "\n... [truncated {count} chars] ...\n"
+
+# Used when the budget cannot hold the counted marker plus one character on each
+# side; the bare marker still states that text was dropped.
+BARE_TRUNCATION_MARKER = "\n... [truncated]"
 
 # The REPL asks a confirmation question on this prompt. It is a question, not a
 # finished command, so it must never be reported as a result.
@@ -72,8 +79,27 @@ def last_prompt(text: str) -> str:
     return ""
 
 
+def _counted_marker(dropped: int) -> str:
+    """Build the elision marker that names how many characters were dropped.
+
+    Args:
+        dropped (int): Number of characters removed from the middle.
+
+    Returns:
+        str: The marker text, including its surrounding newlines.
+    """
+    return TRUNCATION_MARKER_TEMPLATE.format(count=dropped)
+
+
 def cap(text: str, max_chars: int) -> str:
-    """Truncate text to a character budget with an explicit marker.
+    """Truncate text to a character budget, keeping its head and its tail.
+
+    A long command output is cut in the middle rather than at the end: the
+    operator needs the first lines to see what ran and the last lines to see
+    the result, and dropping only the tail hides the answer. The marker names
+    how many characters were removed, so a shortened result never looks
+    complete. When the budget cannot hold the counted marker plus one character
+    on each side, the bare marker is used instead.
 
     Args:
         text (str): The raw text.
@@ -84,10 +110,36 @@ def cap(text: str, max_chars: int) -> str:
     """
     if max_chars <= 0 or len(text) <= max_chars:
         return text
-    keep = max_chars - len(TRUNCATION_MARKER)
-    if keep < 0:
-        keep = 0
-    return text[:keep] + TRUNCATION_MARKER
+
+    # The marker's own length depends on the dropped count, and the dropped
+    # count depends on the marker's length. Iterating to a fixed point settles
+    # both, and the digit count changes at most a few times.
+    dropped = len(text) - max_chars
+    marker = _counted_marker(dropped)
+    for _ in range(5):
+        keep = max_chars - len(marker)
+        if keep < 2:
+            break
+        settled = len(text) - keep
+        if settled == dropped:
+            break
+        dropped = settled
+        marker = _counted_marker(dropped)
+
+    keep = max_chars - len(marker)
+    if keep < 2:
+        # The budget cannot hold the counted marker plus one character on each
+        # side. The bare marker is the shortest honest statement that text was
+        # dropped, so it is returned alone; a budget smaller than the marker
+        # itself still yields the marker rather than a silent cut.
+        keep = max_chars - len(BARE_TRUNCATION_MARKER)
+        if keep < 0:
+            keep = 0
+        return text[:keep] + BARE_TRUNCATION_MARKER
+
+    head = keep // 2
+    tail = keep - head
+    return text[:head] + marker + text[-tail:]
 
 
 def extract_output(before: str, after: str, text: str) -> str:

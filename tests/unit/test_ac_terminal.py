@@ -154,11 +154,45 @@ def test_last_prompt_rejects_output_lines():
     assert _last_prompt("   \n  ") == ""
 
 
-def test_cap_truncates_with_marker():
-    """An oversized result is truncated with an explicit marker."""
-    capped = _cap("x" * 100, 40)
-    assert capped.endswith(ac_pane.TRUNCATION_MARKER)
+def test_cap_keeps_head_and_tail_with_a_counted_marker():
+    """An oversized result keeps both ends and names the dropped count."""
+    text = "HEAD" + "x" * 92 + "TAIL"
+    capped = _cap(text, 40)
+
     assert len(capped) == 40
+    assert capped.startswith("HEAD")
+    assert capped.endswith("TAIL")
+    assert "\n... [truncated 90 chars] ...\n" in capped
+
+
+def test_cap_does_not_drop_the_tail():
+    """Control: the old drop-the-tail cut would fail this assertion.
+
+    The operator needs the last lines of a command result, so a cap that keeps
+    only a prefix is a defect even when the length is within the budget.
+    """
+    text = "first-line\n" + "middle\n" * 50 + "last-line"
+    capped = _cap(text, 120)
+
+    assert capped.startswith("first-line")
+    assert capped.endswith("last-line")
+    assert len(capped) <= 120
+
+
+def test_cap_uses_the_bare_marker_when_the_budget_is_tiny():
+    """A budget too small for the counted marker still states the truncation."""
+    capped = _cap("x" * 100, 20)
+
+    assert capped.endswith(ac_pane.BARE_TRUNCATION_MARKER)
+    assert capped.startswith("xx")
+    assert len(capped) == 20
+
+
+def test_cap_never_returns_a_silent_cut():
+    """A budget below the marker length yields the marker, never bare text."""
+    capped = _cap("x" * 100, 5)
+
+    assert capped == ac_pane.BARE_TRUNCATION_MARKER
 
 
 def test_cap_keeps_short_text():
@@ -484,7 +518,7 @@ def test_settled_prompt_pattern_accepts_only_idle_prompts():
 
 
 def test_run_caps_long_output(tmp_path):
-    """Output above the cap is truncated with an explicit marker."""
+    """Output above the cap keeps its head and tail with an explicit marker."""
     fake = FakeTmux(alive=True)
     fake.reply = "\n".join("line-%03d" % index for index in range(400))
     terminal = make_terminal(tmp_path, fake, max_output_chars=200)
@@ -492,8 +526,10 @@ def test_run_caps_long_output(tmp_path):
     result = terminal.run("help all")
 
     assert result.ok is True
-    assert result.output.endswith(ac_pane.TRUNCATION_MARKER)
     assert len(result.output) == 200
+    assert result.output.startswith("line-000")
+    assert result.output.endswith("line-399")
+    assert "[truncated " in result.output
 
 
 def test_run_reports_unknown_state_without_sending(tmp_path):
