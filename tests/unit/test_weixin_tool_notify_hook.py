@@ -112,11 +112,13 @@ def test_ac_mutating_commands_notify_after(hook):
 
 
 def test_ac_start_names_the_launch_not_the_placeholder(hook):
-    """The start notice names folder, profile and task, never the placeholder.
+    """The start notice names folder and task, never the placeholder or the ID.
 
     The second positional of start is a compatibility resource identifier the
     CLI ignores, so printing it made the notice read like the command was
-    ignored and hid every parameter that identifies the launch.
+    ignored and hid every parameter that identifies the launch. The launch
+    profile ID is an opaque Cluster resource ID, so it names nothing to the
+    operator and is never printed either.
     """
     payload = _ac([
         "start", "ac.topsail", "ignored",
@@ -131,9 +133,22 @@ def test_ac_start_names_the_launch_not_the_placeholder(hook):
     assert "ac start ac.topsail" in text
     assert "ignored" not in text
     assert ".../work/workspace" in text
-    assert "profile res_5e008617bdff66ddb4a97da1741921de" in text
+    assert "res_5e008617bdff66ddb4a97da1741921de" not in text
+    assert "profile" not in text
     assert "task: optimize the tool call notice" in text
     assert "topsailai-launch-v1" not in text
+
+
+def test_ac_start_names_a_readable_profile(hook):
+    """A profile value that is not a Cluster resource ID is still named."""
+    payload = _ac([
+        "start", "ac.topsail", "ignored",
+        "--profile", "topsailai-default",
+        "--folder", "/a/b", "--yes",
+    ])
+    payload["duration_sec"] = 0.1
+    text = hook.build_notice(payload)
+    assert "profile topsailai-default" in text
 
 
 def test_ac_start_task_from_stdin_is_named(hook):

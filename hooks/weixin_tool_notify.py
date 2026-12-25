@@ -28,7 +28,10 @@ operator cannot otherwise tell which task was launched, so a bounded one-line
 summary (at most TASK_SUMMARY_CHARS characters, whitespace collapsed) is
 included, and the full task body is still never forwarded. The compatibility
 resource positional of start is never printed, because the CLI ignores it and
-the word "ignored" reads like the command was ignored.
+the word "ignored" reads like the command was ignored. The launch profile ID is
+never printed either: the Cluster mints it as an opaque resource ID, which names
+nothing to the operator and cannot be resolved to the readable profile name from
+the argv the hook receives.
 
 A Module (not a Script) is the right form here: it receives the payload
 directly as keyword arguments and runs in the agent process, so it reads the
@@ -80,6 +83,10 @@ AC_TOOL = "ac_tool-execute_ac_command"
 TASK_POOL_BEFORE_ACTIONS = frozenset({"wait"})
 TASK_POOL_AFTER_ACTIONS = frozenset({"submit", "btw", "cancel"})
 AC_MUTATING_COMMANDS = frozenset({"start", "stop", "btw", "send"})
+
+# The Cluster mints every resource ID with this prefix. A launch profile ID is
+# such a resource ID, so it names nothing to the operator and is never printed.
+CLUSTER_RESOURCE_PREFIX = "res_"
 
 # Options that consume the next argv element as their value. The command word
 # is not always argv[0]: a global option such as --json or -c may precede it,
@@ -451,9 +458,13 @@ def _start_summary(argv: list, positionals: list) -> str:
     The second positional of start is a compatibility resource identifier the
     CLI ignores, so it is never printed: the word "ignored" reads like the
     command was ignored. What identifies the launch is the endpoint, the folder,
-    the launch profile, and a bounded summary of the task. The facts are laid
-    out as a short block, the same shape listener/cluster_list.py uses, because
-    one line of them wraps into unreadable fragments on a phone.
+    the launch profile, and a bounded summary of the task. The launch profile is
+    named only when the caller passed a readable name: the Cluster mints its
+    launch profile ID as an opaque resource ID, which names nothing to the
+    operator and cannot be resolved to the readable profile name from the argv
+    the hook receives, so it is never printed. The facts are laid out as a short
+    block, the same shape listener/cluster_list.py uses, because one line of
+    them wraps into unreadable fragments on a phone.
 
     Args:
         argv (list): The ac argv list.
@@ -472,7 +483,7 @@ def _start_summary(argv: list, positionals: list) -> str:
     if folder:
         detail.append(folder)
     profile = options.get("--profile", "")
-    if profile:
+    if profile and not profile.startswith(CLUSTER_RESOURCE_PREFIX):
         detail.append(f"profile {profile}")
 
     lines = [header]

@@ -267,7 +267,10 @@ launch task of an `ac start`: the operator cannot otherwise tell which task was
 launched, so a bounded one-line summary (at most 80 characters, whitespace
 collapsed) is included and the full task body is still never forwarded. The
 compatibility resource positional of `start` is never printed, because the CLI
-ignores it and the word `ignored` reads like the command was ignored.
+ignores it and the word `ignored` reads like the command was ignored. The launch
+profile ID is never printed either: the Cluster mints it as an opaque resource
+ID, which names nothing to the operator and cannot be resolved to the readable
+profile name from the argv the hook receives.
 
 Enable it by adding the Module to the two tool-execute points in the agent
 environment:
