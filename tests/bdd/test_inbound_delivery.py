@@ -91,7 +91,7 @@ def bot_echoes(harness):
     )
 
 
-@when('the operator sends the text "first message please"')
+@when('the operator sends the queued text "first message please"')
 def operator_sends_first(harness):
     """Deliver the first message, which the agent takes and holds."""
     harness.send_raw(text_message("first message please", user=HUMAN, message_id=1))
@@ -100,7 +100,7 @@ def operator_sends_first(harness):
     )
 
 
-@when('the operator sends the text "second message please"')
+@when('the operator sends the queued text "second message please"')
 def operator_sends_second(harness):
     """Deliver a second message, which fills the one-slot queue."""
     harness.send_raw(text_message("second message please", user=HUMAN, message_id=2))
@@ -110,7 +110,7 @@ def operator_sends_second(harness):
     )
 
 
-@when('the operator sends the text "third message please"')
+@when('the operator sends the queued text "third message please"')
 def operator_sends_third(harness):
     """Deliver a third message, which must be dropped."""
     harness.send_raw(text_message("third message please", user=HUMAN, message_id=3))

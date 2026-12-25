@@ -54,9 +54,9 @@ Feature: Inbound delivery
   Scenario: A full queue drops the message and says so
     Given the bridge is running with a queue of 1
     And the agent is holding the first message
-    When the operator sends the text "first message please"
-    And the operator sends the text "second message please"
-    And the operator sends the text "third message please"
+    When the operator sends the queued text "first message please"
+    And the operator sends the queued text "second message please"
+    And the operator sends the queued text "third message please"
     Then the log records that the delivery queue was full
     And the agent never receives "third message please"
 
