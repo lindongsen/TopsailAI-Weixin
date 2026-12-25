@@ -143,6 +143,7 @@ Must have.
 - Given the next reply attempt arrives, then the cached replies are retried first, oldest first, before the new reply is sent, and each is removed once delivered; a send failure stops the flush, so a newer reply never overtakes an older one.
 - Given the cache is full, then the oldest cached reply is dropped to make room for the new one, and the bound is configurable with a default of 100 entries.
 - Given a cached reply is delivered by a retry of the same text, then the flush does not send it a second time.
+- Given a hint or notification message fails to send, then it is not cached, because a status line, a tool-call notice, a summary notice, or an input-needed notice reports a stage rather than an answer; only body content is cached.
 - Given an allowlisted sender sends a message whose first non-whitespace character is `/`, when the listener handles it, then the message is dispatched as a command and is never delivered to the agent.
 - Given a non-allowlisted sender sends a `/` command, then the message is dropped before dispatch and no cluster subprocess runs.
 - Given `/list`, then the bridge runs the cluster `list --json` subcommand once and replies with a short summary followed by one readable block per active session, and endpoints with no sessions are summarized instead of rendered as empty sessions.

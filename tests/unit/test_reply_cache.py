@@ -247,6 +247,55 @@ def test_control_a_failed_bridge_reply_is_resent_after_recovery(tmp_path):
     assert shared.reply_cache().count() == 0
 
 
+def test_a_hint_message_is_not_cached():
+    cache = reply_cache.ReplyCache(max_entries=5)
+    assert cache.add("user-a", "🔄 [manager] [Summary] user2agent: generate started") == 0
+    assert cache.add("user-a", "🛠️ [manager] [Tool call] operate_task_pool submit task-1") == 0
+    assert cache.add("user-a", "❓ [manager] [Input needed] pick one") == 0
+    assert cache.add("user-a", "ℹ️ Message received.") == 0
+    assert cache.entries() == []
+
+
+def test_a_failed_hint_message_is_not_cached_but_body_content_is():
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = Recorder(failures=2)
+
+    with pytest.raises(RuntimeError):
+        _run(
+            reply_cache.deliver_or_cache(
+                shared, recorder, "user-a", "ℹ️ Message received."
+            )
+        )
+    assert shared.reply_cache().entries() == []
+
+    with pytest.raises(RuntimeError):
+        _run(
+            reply_cache.deliver_or_cache(
+                shared, recorder, "user-a", "the real answer"
+            )
+        )
+    assert shared.reply_cache().entries() == [("user-a", "the real answer")]
+
+    _run(reply_cache.deliver_or_cache(shared, recorder, "user-a", "next answer"))
+
+    assert recorder.calls == [
+        ("user-a", "ℹ️ Message received."),
+        ("user-a", "the real answer"),
+        ("user-a", "the real answer"),
+        ("user-a", "next answer"),
+    ]
+    assert shared.reply_cache().count() == 0
+
+
+def test_a_hint_message_does_not_evict_a_cached_body_message():
+    cache = reply_cache.ReplyCache(max_entries=1)
+    cache.add("user-a", "the real answer")
+    cache.add("user-a", "🔄 [manager] [Summary] agent2llm: apply succeeded")
+    assert cache.entries() == [("user-a", "the real answer")]
+    assert cache.dropped() == 0
+
+
 async def _request(socket_path: str, payload: dict) -> dict:
     import json
 

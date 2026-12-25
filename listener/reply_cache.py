@@ -32,6 +32,8 @@ plus that rule keeps a restart from producing duplicate or stale answers.
 
 from collections import deque
 
+from hint_messages import is_hint_message
+
 DEFAULT_MAX_ENTRIES = 100
 
 
@@ -63,17 +65,25 @@ class ReplyCache:
         An identical (user id, text) pair already cached is not queued twice:
         the same failed message reported twice is one message to resend.
 
+        A hint or notification message is not cached at all: a status line, a
+        tool-call notice, a summary notice, or an input-needed notice reports a
+        stage rather than an answer, and replaying it after the channel recovers
+        would only re-deliver stale noise. Only body content is kept.
+
         Args:
             user_id (str): The WeChat user the reply was addressed to.
             text (str): The reply text that could not be sent.
 
         Returns:
             int: How many oldest entries were dropped to make room; zero when
-                the reply fit, was invalid, or was already cached.
+                the reply fit, was invalid, was a hint message, or was already
+                cached.
         """
         if not isinstance(user_id, str) or not user_id.strip():
             return 0
         if not isinstance(text, str) or not text.strip():
+            return 0
+        if is_hint_message(text):
             return 0
         if (user_id, text) in self._entries:
             return 0
