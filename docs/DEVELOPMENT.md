@@ -122,12 +122,13 @@ The watcher is implemented in `listener/cluster_state_watcher.py` and is wired i
 
 ### Accidental messages are refused before they cost a turn
 
-A message that is only one character, or one word of a space-delimited language,
-is almost always a mistyped send. It costs a full agent turn and produces an
-answer to a question nobody asked, so the listener refuses it. The rule is
-narrow on purpose: control tokens, confirmation codes, numeric menu choices,
-single emoji, and anything containing digits or punctuation are delivered,
-because several legitimate inputs are short.
+A message that is exactly one Unicode punctuation or symbol character, such as
+`/` or `、`, is silently ignored before command dispatch. Emoji are excluded, and
+letters, digits, CJK ideographs, real commands, and multi-character messages keep
+their existing handling. Any remaining message that is only one character, or
+one word of a space-delimited language, is refused with a status reply. Control
+tokens, confirmation codes, numeric menu choices, single emoji, and
+multi-character text containing digits or punctuation remain deliverable.
 
 A message whose whole content is a bare shell word is refused the same way. The
 list is configuration, and the comparison is exact after trimming and case
@@ -141,10 +142,9 @@ indistinguishable and silently disabling a guard is the worse mistake.
 
 ### A mistyped command is never read as prose
 
-An unknown command is refused with an explicit message, and a bare slash is
-refused the same way. This is an explicit operator requirement: if a mistyped
-command reached the agent as prose, the agent would answer it as a question and
-the operator would not know the command never ran.
+An unknown command is refused with an explicit message. A bare slash is not a
+command and is silently ignored by the earlier lone-special-character filter, so
+it neither reaches the dispatcher nor starts an agent turn.
 
 Only a leading slash counts. A message that starts with an absolute path is
 therefore treated as a command and refused as unknown; send it with a leading

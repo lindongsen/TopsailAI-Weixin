@@ -10,7 +10,7 @@ no TopsailAI process is launched.
 
 import asyncio
 
-from pytest_bdd import given, scenarios, then, when
+from pytest_bdd import given, parsers, scenarios, then, when
 
 from harness import (
     HUMAN,
@@ -64,6 +64,17 @@ def operator_sends_hello(harness):
 def operator_sends_multiline(harness):
     """Deliver one multi-line message from the operator."""
     harness.send_raw(text_message("first line\nsecond line", user=HUMAN))
+
+
+@when(parsers.parse('the operator sends the text "{text}"'))
+def operator_sends_text(harness, text):
+    """Deliver caller-selected text from the operator.
+
+    Args:
+        harness (Harness): The running listener harness.
+        text (str): The text from the scenario.
+    """
+    harness.send_raw(text_message(text, user=HUMAN))
 
 
 @when('a stranger sends the text "let me in"')
@@ -125,6 +136,45 @@ def agent_receives_multiline(harness):
         lambda: harness.agent.delivered, "the agent to receive the message"
     )
     assert harness.agent.delivered == ["first line\nsecond line"]
+
+
+@then(parsers.parse('the agent receives exactly "{text}"'))
+def agent_receives_text(harness, text):
+    """Assert the agent received caller-selected text unchanged.
+
+    Args:
+        harness (Harness): The running listener harness.
+        text (str): The expected message.
+    """
+    harness.wait_until(
+        lambda: harness.agent.delivered == [text],
+        f"the agent receiving {text!r}",
+    )
+
+
+@then("no message is sent to the operator")
+def no_message_sent(harness):
+    """Assert silent ignore produced no WeChat reply or receipt."""
+    harness.run(_settle())
+    assert harness.sent_texts() == []
+
+
+@then("the log records that a single special character was ignored")
+def log_records_single_special_character(harness):
+    """Assert the listener recorded the silent classification."""
+    harness.wait_until(
+        lambda: "ignored single special character" in harness.log_text(),
+        "the single-special-character log line",
+    )
+
+
+@then("a refusal message is sent to the operator")
+def refusal_message_sent(harness):
+    """Assert the existing short-message guard handled a CJK ideograph."""
+    harness.wait_until(
+        lambda: any(text.startswith("❌ ") for text in harness.sent_texts()),
+        "a refusal message",
+    )
 
 
 @then("the agent receives nothing")

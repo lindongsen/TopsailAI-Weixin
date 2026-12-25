@@ -136,11 +136,6 @@ Feature: Slash commands
     And the cluster was never called
     And the agent received nothing
 
-  Scenario: A bare slash shows usage
-    Given the bridge is running
-    When the operator sends "/"
-    Then the reply is "A bare `/` is not a command. Send /help to list the commands."
-    And the cluster was never called
 
   Scenario: A missing argument reports the usage
     Given the bridge is running

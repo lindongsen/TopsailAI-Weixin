@@ -44,6 +44,7 @@ from context_store import ContextStore
 from host_identity import host_facts, render_who
 from inbound_validation import (
     REASON_BLOCKED_TEXT,
+    is_single_special_character,
     rejection_reason,
     reply_for_reason,
 )
@@ -667,6 +668,19 @@ class Listener:
             self._progress.notify(message.user_id, format_stage("rejected"))
             return
 
+        # A lone punctuation or symbol is an accidental keystroke, not a command.
+        # This check must precede dispatch so `/` is silently ignored instead of
+        # answered as a malformed command. The allowlist still runs first so a
+        # stranger cannot use the classification as an account-discovery signal.
+        if self._config.short_message_guard and is_single_special_character(
+            message.text, message.kind
+        ):
+            self._log.write(
+                f"ignored single special character from {message.user_id}: "
+                f"length={len(message.text.strip())} kind={message.kind}"
+            )
+            return
+
         # The context token is cached before dispatch because a command reply is
         # sent over the same conversation and needs it.
         self._state.remember_context(message.user_id, message.context_token)
@@ -680,17 +694,13 @@ class Listener:
         if reply is not None:
             await self._answer_command(message, reply)
             return
-        # A message that is only one character or one word is almost always an
-        # accidental send, and a configured text such as `cd` is a shell command
-        # typed into the wrong window. Both are refused here instead of costing a
-        # full agent turn. The check sits after dispatch on purpose: a command and
-        # a bare `/` are short and the dispatcher has already answered them, so
-        # they never reach this point, and the blocked-text matcher repeats that
-        # exclusion so a `/`-prefixed message can never be matched by it. A
-        # confirmation code is exempted inside the predicate, because the
-        # dispatcher answers a bare code only for the sender that owns the pending
-        # confirmation. The check also sits after the allowlist, so a stranger
-        # never receives a reply.
+
+        # A remaining message that is only one character or one word is almost
+        # always an accidental send, and a configured text such as `cd` is a shell
+        # command typed into the wrong window. Both are refused here instead of
+        # costing a full agent turn. This check follows dispatch so real commands
+        # and a pending confirmation code keep their existing behavior. It also
+        # follows the allowlist, so a stranger never receives a refusal reply.
         if self._config.short_message_guard:
             reason = rejection_reason(
                 message.text, message.kind, self._config.blocked_texts

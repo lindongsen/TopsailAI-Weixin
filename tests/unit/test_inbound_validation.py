@@ -30,6 +30,7 @@ from inbound_validation import (
     REASON_SINGLE_CHARACTER,
     REASON_SINGLE_WORD,
     is_blocked_text,
+    is_single_special_character,
     rejection_reason,
     reply_for_reason,
 )
@@ -263,16 +264,46 @@ def test_exit_command_with_surrounding_whitespace_is_enqueued_verbatim(tmp_path)
     assert listener.sent == []
 
 
-def test_bare_slash_is_answered_as_a_command(tmp_path):
-    """A bare `/` is one character, and the dispatcher already refuses it."""
+def test_bare_slash_is_silently_ignored_before_command_dispatch(tmp_path):
+    """A lone slash is a mistyped special character, not a command."""
 
     listener = _listener(tmp_path)
 
     _handle(listener, _inbound("/"))
 
     assert list(listener._pending) == []
-    assert listener.sent != []
-    assert listener.sent[0][1] != DEFAULT_REJECTION_REPLY
+    assert listener._supervisor.delivered == []
+    assert listener.sent == []
+    assert listener._state.peek_pending_reply() == ""
+
+
+def test_single_cjk_punctuation_is_silently_ignored(tmp_path):
+    """A lone ideographic comma is ignored without starting an agent turn."""
+
+    listener = _listener(tmp_path)
+
+    _handle(listener, _inbound("、"))
+
+    assert list(listener._pending) == []
+    assert listener._supervisor.delivered == []
+    assert listener.sent == []
+    assert listener._state.peek_pending_reply() == ""
+
+
+def test_single_special_character_log_omits_the_character(tmp_path):
+    """The ignore log records the classification but not the message text."""
+
+    listener = _listener(tmp_path)
+
+    _handle(listener, _inbound("、"))
+
+    with open(listener._config.log_path, "r", encoding="utf-8") as handle:
+        logged = handle.read()
+
+    assert "ignored single special character" in logged
+    assert "length=1" in logged
+    assert "kind=text" in logged
+    assert "、" not in logged
 
 
 def test_non_allowlisted_single_character_is_dropped_without_a_reply(tmp_path):
@@ -458,6 +489,26 @@ def test_emoji_detection_rejects_an_empty_string():
 
     assert inbound_validation.is_emoji_only("") is False
     assert inbound_validation.is_emoji_only("   ") is False
+
+
+def test_single_special_character_predicate_matches_punctuation_and_symbols():
+    """Unicode punctuation and symbols are the accidental one-key class."""
+
+    for text in ("/", "、", "。", "#", "+"):
+        assert is_single_special_character(text) is True, text
+
+
+def test_single_special_character_predicate_preserves_deliberate_inputs():
+    """Letters, numbers, CJK, emoji, commands, and longer text stay accepted."""
+
+    for text in ("a", "1", "中", "👍", "/exit", "谢谢", "a+b"):
+        assert is_single_special_character(text) is False, text
+
+
+def test_single_special_character_predicate_ignores_non_text_kinds():
+    """A media placeholder is never classified by a plain-text rule."""
+
+    assert is_single_special_character("/", kind="image") is False
 
 
 def test_predicate_accepts_a_token_with_symbols():

@@ -13,6 +13,33 @@ Feature: Inbound delivery
     When the operator sends the text "first line\nsecond line"
     Then the agent receives exactly "first line\nsecond line"
 
+  Scenario Outline: A lone special character is silently ignored
+    Given the bridge is running
+    When the operator sends the text "<text>"
+    Then the agent receives nothing
+    And no message is sent to the operator
+    And the log records that a single special character was ignored
+
+    Examples:
+      | text |
+      | /    |
+      | 、   |
+
+  Scenario: A single CJK ideograph is not silently ignored
+    Given the bridge is running
+    When the operator sends the text "中"
+    Then a refusal message is sent to the operator
+
+  Scenario: A real slash command is not silently ignored
+    Given the bridge is running
+    When the operator sends the text "/exit"
+    Then the agent receives exactly "/exit"
+
+  Scenario: A multi-character message is not silently ignored
+    Given the bridge is running
+    When the operator sends the text "谢谢"
+    Then the agent receives exactly "谢谢"
+
   Scenario: A message from a stranger is dropped
     Given the bridge is running with an allowlist of the operator
     When a stranger sends the text "let me in"

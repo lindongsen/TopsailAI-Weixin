@@ -2,49 +2,48 @@
 Author: DawsonLin
 Email: lin_dongsen@126.com
 Created: 2026-12-03
-Purpose: Decide whether an inbound message is too short to be a real request.
+Purpose: Decide whether an inbound message is accidental rather than a request.
 
 The operator sometimes mistypes one character or one word and sends it by
 accident. Such a message costs a full agent turn and produces an answer to a
-question nobody asked, so the bridge rejects it and says so.
+question nobody asked, so the bridge filters it before delivery.
 
-The rule is deliberately narrow. A blunt length check would break real usage,
-because several legitimate inputs are short:
+A single special character has its own narrow rule. After trimming surrounding
+whitespace, one non-alphanumeric Unicode character is ignored silently, except
+for emoji because one emoji can be a deliberate acknowledgement. This catches a
+lone `/` or `、` before command dispatch without swallowing `/exit`, `/cancel`, a
+letter, a digit, or a CJK ideograph. The listener applies this predicate before
+command dispatch; direct parser callers still receive the parser's bare-slash
+error.
 
-- a slash command, including a bare `/`, which the dispatcher already answers;
-- a confirmation code, which is one word and gates a destructive command;
-- a yes/no answer such as `y`, `n`, `是`, or `好`, which the agent's own
-  confirmation prompt reads;
+The remaining short-message rule refuses a single character or one word of a
+space-delimited language and answers with a marked status line. Chinese has no
+spaces, so a two-character CJK token is often a complete word and is accepted.
+The special-character rule is independent: a one-character letter, digit, or
+CJK ideograph is not silently ignored even if another configured guard refuses
+it.
+
+Several other legitimate short inputs are exempt:
+
+- a slash command longer than one character;
+- a confirmation code, which gates a destructive command;
+- a yes/no answer such as `y`, `n`, `是`, or `好`;
 - a numeric menu choice such as `1`;
-- a single emoji the operator uses as a deliberate acknowledgement.
-
-Commands are answered by the dispatcher before this module runs, so a command never
-reaches it. A confirmation code is different: the dispatcher answers a bare code
-only for the sender that owns the pending confirmation, so a stranger's code does
-reach this module and must be exempted here. The remaining exemptions are encoded
-below.
-
-Two languages need two different notions of "short", and conflating them is the
-main trap:
-
-- A space-delimited language has words, so one word is short. `ok` and `hello`
-  are rejected.
-- Chinese has no spaces, and a two-character token is often a complete word
-  (`谢谢`, `你好`), so only a single character is short. `谢谢` is accepted.
+- a single emoji used as an acknowledgement.
 
 A token that carries digits, punctuation, or symbols is deliberate rather than a
-stray keystroke, so a URL, a path, or a version number is accepted even when it
-is one token.
+stray word, so a URL, a path, or a version number is accepted when it contains
+more than one character.
 
 A second, independent rule refuses a configured list of literal texts. The
 operator sometimes types a shell command such as `cd` or `ls` into WeChat, where
 the agent has no shell to run it in, so the turn is spent explaining that instead
 of answering a real request. The list is exact, never a substring, so a sentence
 that merely mentions a command is still delivered. A slash command is never
-matched by this rule: the dispatcher answers every `/`-prefixed message before
-this module runs, and the matcher repeats the exclusion so it holds regardless of
-call order.
+matched by this rule.
 '''
+
+import unicodedata
 
 from confirmations import looks_like_code
 from progress import ERROR_PREFIX
@@ -142,6 +141,31 @@ def is_emoji_only(text: str) -> bool:
             return False
         seen = True
     return seen
+
+
+def is_single_special_character(text: str, kind: str = "text") -> bool:
+    """Report whether one inbound text is a lone punctuation or symbol.
+
+    Unicode categories keep the rule independent of keyboard and language:
+    punctuation is `P*`, symbols are `S*`, and letters, numbers, CJK ideographs,
+    separators, marks, and control characters are outside the class. Emoji are
+    symbols too, but a single emoji is a deliberate acknowledgement and remains
+    accepted.
+
+    Args:
+        text (str): The inbound message text.
+        kind (str): The message kind reported by the adapter.
+
+    Returns:
+        bool: True when trimmed plain text is one non-emoji punctuation or
+            symbol character.
+    """
+    if kind != "text" or not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if len(stripped) != 1 or is_emoji_only(stripped):
+        return False
+    return unicodedata.category(stripped).startswith(("P", "S"))
 
 
 def _is_space_delimited_word(token: str) -> bool:

@@ -127,24 +127,24 @@ content the operator sent.
   stored and a thumbnail exists, the delivered text names the thumbnail and
   states that the video was unavailable; without a thumbnail the placeholder is
   kept.
-- A text message that is only one character or one word is refused before it
-  reaches the agent, because an accidental send would otherwise cost a full agent
-  turn and produce an answer to a question nobody asked. The refusal is a bridge
-  decision, not a seam behavior: the seam still carries text only, and a refused
-  message is never delivered. The rule is deliberately narrow, because several
-  legitimate inputs are short. A slash command and a bare `/` are answered by the
-  dispatcher before the rule runs. A confirmation code is exempted, because the
-  dispatcher answers a bare code only for the sender that owns the pending
-  confirmation, so a stranger's code reaches the rule and refusing it would make a
-  destructive action impossible to confirm. A yes/no answer such as `y`, `n`, `是`,
-  or `好`, a numeric menu choice, a single emoji, and a token carrying digits,
-  punctuation, or symbols are all delivered, because an existing flow depends on
-  them or the token is deliberate rather than a stray keystroke. Chinese has no
-  spaces, so a two-character token is a complete word and is delivered; only a
-  single character is short. The allowlist still wins, so a stranger's short
-  message is dropped without a reply. A refusal is logged by sender, length, and
-  classification, never by text, and a failed refusal reply MUST NOT abort the
-  poll loop.
+- A text message whose trimmed content is exactly one Unicode punctuation or
+  symbol character is silently ignored before command dispatch and delivery. This
+  bridge-owned filter prevents a lone `/` or `、` from starting a turn or producing
+  a command error. It creates no reply, receipt, recent-message record, pending
+  marker, queue entry, command action, or agent turn. Emoji are excluded because
+  one emoji can be a deliberate acknowledgement; letters, numbers, CJK ideographs,
+  real commands, and multi-character text are outside the class. The allowlist runs
+  first, so a stranger cannot use the classification as an account-discovery
+  signal. The ignore is logged by sender, length, kind, and classification, never
+  by message text.
+- Any remaining text message that is only one character or one word is refused
+  before it reaches the agent, because an accidental send would otherwise cost a
+  full agent turn. A real slash command is answered by the dispatcher before this
+  refusal. Confirmation codes, control answers, numeric menu choices, single emoji,
+  and multi-character tokens carrying digits, punctuation, or symbols retain their
+  existing exemptions. Chinese has no spaces, so a two-character token is a
+  complete word and is delivered. A refusal is logged without text, and a failed
+  refusal reply MUST NOT abort the poll loop.
 
 - A text message whose whole content equals one of a configurable list of literal
   texts is refused before it reaches the agent, for the same reason: a bare shell
