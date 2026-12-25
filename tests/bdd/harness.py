@@ -457,6 +457,7 @@ class Harness:
             cluster_cli_path=str(cluster_binary or self._cluster_script),
             cluster_timeout_s=cluster_timeout_s,
             cluster_confirm_ttl_s=confirm_ttl_s,
+            watcher_enabled=False,
             failover_env_path=failover_env_path or str(self.tmp / "failover.env"),
             progress_enabled=progress_enabled,
             receipt_window_s=receipt_window_s,

@@ -387,6 +387,7 @@ def _run_scenario(tmp_path, texts, receipts, check):
         cluster_cli_path=stub_path,
         cluster_timeout_s=5.0,
         cluster_confirm_ttl_s=120.0,
+        watcher_enabled=False,
     )
 
     from rotating_log import RotatingLog
