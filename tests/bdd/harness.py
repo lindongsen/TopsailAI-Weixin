@@ -289,6 +289,22 @@ class FakeAgent:
         # scenario can hold one message in flight and observe the queue.
         self.gate = None
         self.entered = 0
+        # The watcher's delivery path reads the bridge's own session id and
+        # injects through the non-launching `deliver_btw` seam, so the fake
+        # carries both. The id stays empty unless a scenario sets it, which is
+        # the honest answer for a bridge that has launched nothing.
+        self.session_id = ""
+        self.btw_delivered = []
+
+    @property
+    def latest_session_id(self) -> str:
+        """Return the session id this bridge recorded, or an empty string."""
+        return self.session_id
+
+    async def deliver_btw(self, text: str, sender_session_id: str | None = None) -> bool:
+        """Record one side injection and report the configured outcome."""
+        self.btw_delivered.append(text)
+        return self.deliver_result
 
     def set_progress(self, progress) -> None:
         """Attach the listener's stage reporter."""
@@ -384,6 +400,9 @@ class Harness:
         video_max_bytes: int = 64 * 1024 * 1024,
         failover_env_path: str | None = None,
         receipt_window_s: float = 300.0,
+        watcher_enabled: bool = False,
+        watcher_interval_s: float = 2.0,
+        watcher_recheck_delay_s: float = 0.0,
     ) -> None:
         """Start the fake server, write credentials and run the listener.
 
@@ -402,6 +421,13 @@ class Harness:
                 `/who` command reads the role from.
             receipt_window_s (float): Seconds during which the two per-message
                 receipts are sent at most once per conversation.
+            watcher_enabled (bool): Whether the resident cluster state watcher
+                polls. Off by default, because a scenario that is not about the
+                watcher must not have its cluster CLI called behind its back.
+            watcher_interval_s (float): Seconds between watcher polls.
+            watcher_recheck_delay_s (float): Seconds the watcher waits before
+                confirming a `waiting_input` transition. Zero delivers without a
+                re-read, which is the default so no scenario waits 30 seconds.
         """
         self.run(
             self._start(
@@ -416,6 +442,9 @@ class Harness:
                 video_max_bytes,
                 failover_env_path,
                 receipt_window_s,
+                watcher_enabled,
+                watcher_interval_s,
+                watcher_recheck_delay_s,
             )
         )
 
@@ -432,6 +461,9 @@ class Harness:
         video_max_bytes: int,
         failover_env_path: str | None,
         receipt_window_s: float,
+        watcher_enabled: bool,
+        watcher_interval_s: float,
+        watcher_recheck_delay_s: float,
     ) -> None:
         """Perform the asynchronous part of startup."""
         self.runner = web.AppRunner(self._build_app())
@@ -462,7 +494,9 @@ class Harness:
             cluster_cli_path=str(cluster_binary or self._cluster_script),
             cluster_timeout_s=cluster_timeout_s,
             cluster_confirm_ttl_s=confirm_ttl_s,
-            watcher_enabled=False,
+            watcher_enabled=watcher_enabled,
+            watcher_interval_s=watcher_interval_s,
+            watcher_recheck_delay_s=watcher_recheck_delay_s,
             failover_env_path=failover_env_path or str(self.tmp / "failover.env"),
             progress_enabled=progress_enabled,
             receipt_window_s=receipt_window_s,

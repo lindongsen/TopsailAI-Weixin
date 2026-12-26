@@ -66,6 +66,10 @@ DEFAULT_WATCHER_INTERVAL_S = 10.0
 # dozens of sessions changes state constantly, so reporting every transition
 # would produce a channel nobody reads.
 DEFAULT_WATCHER_TRANSITIONS = "running_to_waiting_input"
+# A session that blocks on input often resumes within seconds, so a
+# `waiting_input` transition is confirmed once after this delay and only a
+# session that is still blocked is reported. Zero delivers without a re-read.
+DEFAULT_WATCHER_RECHECK_DELAY_S = 30.0
 # A reaction script is operator data, so the default root sits beside the other
 # listener state rather than inside the installed package: a deb install
 # replaces the package tree, and a reaction must survive that.
@@ -194,6 +198,9 @@ class ListenerConfig:
     watcher_interval_s: float = DEFAULT_WATCHER_INTERVAL_S
     watcher_transitions: str = DEFAULT_WATCHER_TRANSITIONS
     watcher_state_path: str = ""
+    # Seconds to wait before confirming a `waiting_input` transition. Zero
+    # delivers the report without a re-read.
+    watcher_recheck_delay_s: float = DEFAULT_WATCHER_RECHECK_DELAY_S
     # The reaction scripts bound to a reported transition: whether they run,
     # where they live, and the bounds one dispatch may spend.
     watcher_hooks_enabled: bool = DEFAULT_WATCHER_HOOKS_ENABLED
@@ -622,6 +629,10 @@ def load_config() -> ListenerConfig:
             or DEFAULT_WATCHER_TRANSITIONS
         ),
         watcher_state_path=watcher_state_path,
+        watcher_recheck_delay_s=_read_non_negative_float(
+            "TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S",
+            DEFAULT_WATCHER_RECHECK_DELAY_S,
+        ),
         watcher_hooks_enabled=_read_bool(
             "TOPSAILAI_WEIXIN_WATCHER_HOOKS_ENABLED", DEFAULT_WATCHER_HOOKS_ENABLED
         ),

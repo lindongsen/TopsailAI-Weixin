@@ -78,6 +78,19 @@ LogWrite = Callable[[str], None]
 # unbounded background work.
 MAX_PENDING_HOOK_DISPATCHES = 4
 
+# A session that blocks on input often resumes within seconds: the operator's
+# answer, a queued message, or a retry moves it on before the report is read.
+# A `waiting_input` transition is therefore confirmed once after this delay, and
+# only a session that is still blocked is reported. Zero disables the re-read.
+DEFAULT_RECHECK_DELAY_S = 30.0
+MAX_RECHECK_DELAY_S = 3600.0
+# The state whose transition is confirmed before delivery.
+RECHECK_STATE = "waiting_input"
+# How many confirmations may be waiting at once. Each one is bounded by its own
+# delay, so this only stops a burst of transitions from stacking unbounded
+# background work.
+MAX_PENDING_RECHECKS = 8
+
 def transition_key(previous_state: str, state: str) -> str:
     """Return the name of one transition.
 
@@ -261,6 +274,7 @@ class ClusterStateWatcher:
         log: LogWrite | None = None,
         own_session_id: str = "",
         run_hooks: RunHooks | None = None,
+        recheck_delay_s: float = DEFAULT_RECHECK_DELAY_S,
     ) -> None:
         """Store the reader, the delivery callback and the configuration.
 
@@ -282,6 +296,8 @@ class ClusterStateWatcher:
                 would only produce a refusal.
             run_hooks (RunHooks | None): Callable that runs the reaction scripts
                 bound to one transition. None means no reaction is configured.
+            recheck_delay_s (float): Seconds to wait before confirming a
+                `waiting_input` transition. Zero delivers without a re-read.
         """
         self._read_list = read_list
         self._deliver = deliver
@@ -291,15 +307,19 @@ class ClusterStateWatcher:
         self._log = log or (lambda _message: None)
         self._own_session_id = (own_session_id or "").strip()
         self._run_hooks = run_hooks
+        self._recheck_delay_s = _clamp_recheck_delay(recheck_delay_s)
         self._task: asyncio.Task | None = None
         self._stopped = asyncio.Event()
         # Last observed state and generation per session identity, oldest first.
         self._seen: dict[str, dict[str, str]] = {}
         self._hook_tasks: set[asyncio.Task] = set()
+        self._recheck_tasks: set[asyncio.Task] = set()
         self._ticks = 0
         self._reports = 0
         self._failures = 0
         self._hook_dispatches = 0
+        self._rechecks = 0
+        self._recheck_drops = 0
         self._load_state()
 
     @property
@@ -344,17 +364,30 @@ class ClusterStateWatcher:
         return self._transitions
 
     @property
+    def recheck_delay_s(self) -> float:
+        """Return the resolved confirmation delay.
+
+        Returns:
+            float: Seconds to wait before confirming a `waiting_input`
+                transition. Zero means the report is delivered without a re-read.
+        """
+        return self._recheck_delay_s
+
+    @property
     def stats(self) -> dict[str, int]:
         """Return the counters a status reply reports.
 
         Returns:
-            dict[str, int]: Ticks, reports, failures and hook dispatches.
+            dict[str, int]: Ticks, reports, failures, hook dispatches, and the
+                confirmations scheduled and dropped.
         """
         return {
             "ticks": self._ticks,
             "reports": self._reports,
             "failures": self._failures,
             "hook_dispatches": self._hook_dispatches,
+            "rechecks": self._rechecks,
+            "recheck_drops": self._recheck_drops,
         }
 
     def start(self) -> None:
@@ -374,18 +407,34 @@ class ClusterStateWatcher:
         )
 
     async def stop(self) -> None:
-        """Stop the poll loop and wait for it to finish."""
+        """Stop the poll loop and wait for it to finish.
+
+        A confirmation still waiting for its delay is cancelled too, so no
+        report is delivered after the watcher has stopped.
+        """
         self._stopped.set()
         task = self._task
         self._task = None
-        if task is None:
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        await self._cancel_rechecks()
         self._log("cluster state watcher stopped")
+
+    async def _cancel_rechecks(self) -> None:
+        """Cancel every pending confirmation and wait for it to finish."""
+        pending = list(self._recheck_tasks)
+        self._recheck_tasks.clear()
+        for recheck in pending:
+            recheck.cancel()
+        for recheck in pending:
+            try:
+                await recheck
+            except asyncio.CancelledError:
+                pass
 
     async def _run(self) -> None:
         """Poll until stopped, surviving any single failed tick."""
@@ -468,6 +517,155 @@ class ClusterStateWatcher:
         return delivered
 
     async def _report(
+        self,
+        row: dict[str, Any],
+        previous_state: str,
+        state: str,
+        transition: str,
+    ) -> int:
+        """Report one transition, confirming a `waiting_input` one first.
+
+        A session that blocks on input often resumes within seconds, so a
+        `waiting_input` transition is confirmed once after the configured delay
+        and only a session that is still blocked is reported. The confirmation
+        runs as a background task, so the poll loop never waits for the delay;
+        this method returns zero for a scheduled confirmation because nothing
+        has been delivered yet.
+
+        Args:
+            row (dict[str, Any]): The session row that changed.
+            previous_state (str): The state observed before, or an empty string
+                when the session was first observed in `state`.
+            state (str): The state observed now.
+            transition (str): The transition name that binds the reactions.
+
+        Returns:
+            int: One when the report was delivered, zero otherwise.
+        """
+        if state == RECHECK_STATE and self._recheck_delay_s > 0:
+            self._schedule_recheck(row, previous_state, state, transition)
+            return 0
+        return await self._deliver_report(row, previous_state, state, transition)
+
+    def _schedule_recheck(
+        self,
+        row: dict[str, Any],
+        previous_state: str,
+        state: str,
+        transition: str,
+    ) -> None:
+        """Start one confirmation off the poll loop.
+
+        The number of confirmations in flight is bounded, so a burst of
+        transitions cannot stack unbounded background work. A confirmation that
+        cannot be scheduled is reported immediately instead of being dropped,
+        because a lost report is worse than an unconfirmed one.
+
+        Args:
+            row (dict[str, Any]): The session row that changed.
+            previous_state (str): The state observed before.
+            state (str): The state observed now.
+            transition (str): The transition name that binds the reactions.
+        """
+        if len(self._recheck_tasks) >= MAX_PENDING_RECHECKS:
+            self._log(
+                "waiting_input confirmation for {} skipped: {} confirmations "
+                "already in flight; reporting without a re-read".format(
+                    str(row.get("provider_session_id") or "?"),
+                    len(self._recheck_tasks),
+                )
+            )
+            self._recheck_tasks.add(
+                asyncio.create_task(
+                    self._deliver_report(row, previous_state, state, transition)
+                )
+            )
+            return
+        self._rechecks += 1
+        task = asyncio.create_task(
+            self._recheck_and_deliver(row, previous_state, state, transition)
+        )
+        self._recheck_tasks.add(task)
+        task.add_done_callback(self._recheck_tasks.discard)
+        self._log(
+            "waiting_input confirmation scheduled for {}: re-reading in {}s".format(
+                str(row.get("provider_session_id") or "?"), self._recheck_delay_s
+            )
+        )
+
+    async def _recheck_and_deliver(
+        self,
+        row: dict[str, Any],
+        previous_state: str,
+        state: str,
+        transition: str,
+    ) -> None:
+        """Wait, re-read the session, and deliver only if it is still blocked.
+
+        A failed or empty re-read is not evidence that the session left
+        `waiting_input`, so the report is delivered and the reason is logged.
+        That is the same rule the watcher applies to a failed poll: an absent
+        observation never invents a state. A confirmed different state, a
+        changed generation, or a session that is gone from the listing drops the
+        report, because the operator no longer needs to be told about a block
+        that has already cleared.
+
+        Args:
+            row (dict[str, Any]): The session row that changed.
+            previous_state (str): The state observed before.
+            state (str): The state observed now.
+            transition (str): The transition name that binds the reactions.
+        """
+        session_id = str(row.get("provider_session_id") or "?")
+        await asyncio.sleep(self._recheck_delay_s)
+        try:
+            rows = await self._read_list()
+        except Exception as error:
+            self._failures += 1
+            self._log(
+                "waiting_input confirmation for {} raised {}: {}; reporting "
+                "without a confirmed state".format(
+                    session_id, type(error).__name__, error
+                )
+            )
+            await self._deliver_report(row, previous_state, state, transition)
+            return
+        if not rows:
+            self._log(
+                "waiting_input confirmation for {} returned no rows; reporting "
+                "without a confirmed state".format(session_id)
+            )
+            await self._deliver_report(row, previous_state, state, transition)
+            return
+
+        identity = _identity(row)
+        fresh = next((item for item in rows if _identity(item) == identity), None)
+        if fresh is None:
+            self._recheck_drops += 1
+            self._log(
+                "waiting_input confirmation for {} dropped: the session is no "
+                "longer in the listing".format(session_id)
+            )
+            return
+        fresh_state = str(fresh.get("state") or "").strip()
+        fresh_generation = str(fresh.get("provider_generation") or "").strip()
+        if fresh_generation != str(row.get("provider_generation") or "").strip():
+            self._recheck_drops += 1
+            self._log(
+                "waiting_input confirmation for {} dropped: the generation "
+                "changed, so this is a different process".format(session_id)
+            )
+            return
+        if fresh_state != RECHECK_STATE:
+            self._recheck_drops += 1
+            self._log(
+                "waiting_input confirmation for {} dropped: the state is now "
+                "{}".format(session_id, fresh_state or "unknown")
+            )
+            return
+        await self._deliver_report(fresh, previous_state, state, transition)
+
+    async def _deliver_report(
         self,
         row: dict[str, Any],
         previous_state: str,
@@ -678,6 +876,28 @@ def _clamp_interval(value: float) -> float:
     if number != number or number <= 0:
         return DEFAULT_INTERVAL_S
     return min(max(number, MIN_INTERVAL_S), MAX_INTERVAL_S)
+
+
+def _clamp_recheck_delay(value: float) -> float:
+    """Return one confirmation delay inside the documented bounds.
+
+    Zero is a valid value and disables the re-read, so the report is delivered
+    as soon as the transition is observed. A negative or non-numeric value falls
+    back to the default rather than disabling the confirmation by accident.
+
+    Args:
+        value (float): The configured delay in seconds.
+
+    Returns:
+        float: The delay, clamped to the supported range.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return DEFAULT_RECHECK_DELAY_S
+    if number != number or number < 0:
+        return DEFAULT_RECHECK_DELAY_S
+    return min(number, MAX_RECHECK_DELAY_S)
 
 
 def _identity(row: dict[str, Any]) -> str:

@@ -507,3 +507,35 @@ def test_weixin_env_template_declares_the_load_timeout():
     assert (
         'TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S="${TOPSAILAI_WEIXIN_LOAD_TIMEOUT_S:-2}"'
     ) in env_file
+
+
+def test_watcher_recheck_delay_defaults_and_is_configurable(monkeypatch):
+    """The waiting_input confirmation delay defaults to 30 s and accepts zero."""
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S", raising=False)
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_STATE_DIR", "/tmp/state-dir")
+
+    assert config.load_config().watcher_recheck_delay_s == 30.0
+    assert config.DEFAULT_WATCHER_RECHECK_DELAY_S == 30.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S", "0")
+    assert config.load_config().watcher_recheck_delay_s == 0.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S", "45")
+    assert config.load_config().watcher_recheck_delay_s == 45.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S", "-5")
+    assert config.load_config().watcher_recheck_delay_s == 30.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S", "not-a-number")
+    assert config.load_config().watcher_recheck_delay_s == 30.0
+
+
+def test_weixin_env_template_declares_the_watcher_recheck_delay():
+    """The template carries the confirmation delay with its default."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    env_path = os.path.join(project_dir, "config", "weixin.env")
+    with open(env_path, "r", encoding="utf-8") as handle:
+        env_file = handle.read()
+    assert (
+        'TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S="${TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S:-30}"'
+    ) in env_file

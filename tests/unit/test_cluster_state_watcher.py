@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 
 import pytest
 
@@ -107,7 +108,7 @@ def test_clamp_report_caps_a_long_report():
 
 def test_first_observation_is_a_baseline_and_reports_nothing():
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing([row("wa-1", "running")]), recorder)
+    watcher = ClusterStateWatcher(listing([row("wa-1", "running")]), recorder, recheck_delay_s=0)
 
     assert run(watcher.tick()) == 0
     assert recorder.reports == []
@@ -116,7 +117,7 @@ def test_first_observation_is_a_baseline_and_reports_nothing():
 def test_a_transition_is_reported_once():
     rows = [row("wa-1", "running")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "waiting_input")
@@ -132,7 +133,7 @@ def test_a_transition_is_reported_once():
 def test_an_unconfigured_transition_is_not_reported():
     rows = [row("wa-1", "running")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "stopped")
@@ -148,7 +149,7 @@ def test_a_new_session_first_observed_in_the_target_state_is_reported():
     """
     rows = [row("wa-new", "waiting_input")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
 
     assert run(watcher.tick()) == 1
     assert len(recorder.reports) == 1
@@ -162,7 +163,7 @@ def test_a_new_session_first_observed_in_the_target_state_is_reported():
 def test_a_new_session_first_observed_running_is_a_silent_baseline():
     rows = [row("wa-new", "running")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
 
     assert run(watcher.tick()) == 0
     assert recorder.reports == []
@@ -172,11 +173,11 @@ def test_a_restart_does_not_re_report_a_known_session(tmp_path):
     """The persisted state file is the restart baseline."""
     path = tmp_path / "watcher.json"
     rows = [row("wa-1", "waiting_input")]
-    first = ClusterStateWatcher(listing(rows), Recorder(), state_path=str(path))
+    first = ClusterStateWatcher(listing(rows), Recorder(), state_path=str(path), recheck_delay_s=0)
     assert run(first.tick()) == 1
 
     recorder = Recorder()
-    second = ClusterStateWatcher(listing(rows), recorder, state_path=str(path))
+    second = ClusterStateWatcher(listing(rows), recorder, state_path=str(path), recheck_delay_s=0)
     assert run(second.tick()) == 0
     assert recorder.reports == []
 
@@ -190,7 +191,7 @@ def test_a_reported_transition_runs_the_bound_hooks():
         calls.append((transition, payload))
         return 1
 
-    watcher = ClusterStateWatcher(listing(rows), recorder, run_hooks=run_hooks)
+    watcher = ClusterStateWatcher(listing(rows), recorder, run_hooks=run_hooks, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "waiting_input")
@@ -212,7 +213,7 @@ def test_a_raising_hook_does_not_change_the_report_outcome():
     def run_hooks(_transition, _payload):
         raise RuntimeError("hook runner exploded")
 
-    watcher = ClusterStateWatcher(listing(rows), recorder, run_hooks=run_hooks)
+    watcher = ClusterStateWatcher(listing(rows), recorder, run_hooks=run_hooks, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "waiting_input")
@@ -224,7 +225,7 @@ def test_a_raising_hook_does_not_change_the_report_outcome():
 def test_a_changed_generation_is_a_new_subject_not_a_transition():
     rows = [row("wa-1", "running", generation="1")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "waiting_input", generation="2")
@@ -241,7 +242,7 @@ def test_a_changed_generation_is_a_new_subject_not_a_transition():
 def test_an_empty_listing_keeps_the_baseline():
     rows = [row("wa-1", "running")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
     run(watcher.tick())
 
     rows.clear()
@@ -254,7 +255,7 @@ def test_an_empty_listing_keeps_the_baseline():
 def test_a_failed_delivery_is_not_counted_as_a_report():
     rows = [row("wa-1", "running")]
     recorder = Recorder(ok=False)
-    watcher = ClusterStateWatcher(listing(rows), recorder)
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "waiting_input")
@@ -269,7 +270,7 @@ def test_a_raising_delivery_does_not_break_the_loop():
     async def boom(_text):
         raise RuntimeError("socket gone")
 
-    watcher = ClusterStateWatcher(listing(rows), boom)
+    watcher = ClusterStateWatcher(listing(rows), boom, recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-1", "waiting_input")
@@ -286,7 +287,7 @@ def test_the_own_session_is_never_reported():
     """
     rows = [row("wa-own", "running")]
     recorder = Recorder()
-    watcher = ClusterStateWatcher(listing(rows), recorder, own_session_id="")
+    watcher = ClusterStateWatcher(listing(rows), recorder, own_session_id="", recheck_delay_s=0)
     run(watcher.tick())
 
     rows[0] = row("wa-own", "waiting_input")
@@ -304,7 +305,7 @@ def test_the_own_session_is_never_reported():
 def test_the_state_file_is_written_and_bounded(tmp_path):
     path = tmp_path / "state" / "watcher.json"
     rows = [row(f"wa-{index}", "running") for index in range(3)]
-    watcher = ClusterStateWatcher(listing(rows), Recorder(), state_path=str(path))
+    watcher = ClusterStateWatcher(listing(rows), Recorder(), state_path=str(path), recheck_delay_s=0)
     run(watcher.tick())
 
     assert path.exists()
@@ -324,7 +325,7 @@ def test_the_run_loop_survives_a_raising_reader():
         return [row("wa-1", "running")]
 
     recorder = Recorder()
-    watcher = ClusterStateWatcher(read, recorder, interval_s=2.0)
+    watcher = ClusterStateWatcher(read, recorder, interval_s=2.0, recheck_delay_s=0)
 
     async def drive():
         watcher.start()
@@ -339,3 +340,217 @@ def test_the_interval_is_clamped():
     assert ClusterStateWatcher(listing([]), Recorder(), interval_s=0.1).interval_s == 2.0
     assert ClusterStateWatcher(listing([]), Recorder(), interval_s=99999).interval_s == 3600.0
     assert ClusterStateWatcher(listing([]), Recorder(), interval_s=-5).interval_s == 10.0
+
+
+class SequenceReader:
+    """Return one listing per call, repeating the last one."""
+
+    def __init__(self, listings):
+        self._listings = list(listings)
+        self.calls = 0
+
+    async def __call__(self):
+        index = min(self.calls, len(self._listings) - 1)
+        self.calls += 1
+        return self._listings[index]
+
+
+async def settle(watcher):
+    """Wait for every pending confirmation to finish."""
+    pending = list(watcher._recheck_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+
+
+def test_a_waiting_input_transition_is_delivered_after_the_recheck():
+    """The report is withheld until the delay elapses, then delivered."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=0.01)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        assert recorder.reports == []
+        await settle(watcher)
+
+    run(drive())
+    assert len(recorder.reports) == 1
+    assert "running -> waiting for input" in recorder.reports[0]
+    assert watcher.stats["rechecks"] == 1
+    assert watcher.stats["recheck_drops"] == 0
+
+
+def test_a_waiting_input_transition_is_dropped_when_the_session_moved_on():
+    """A session that resumed during the wait is not reported."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    reader = SequenceReader([rows, [row("wa-1", "waiting_input")], [row("wa-1", "running")]])
+    watcher = ClusterStateWatcher(reader, recorder, recheck_delay_s=0.01)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        await settle(watcher)
+
+    run(drive())
+    assert recorder.reports == []
+    assert watcher.stats["recheck_drops"] == 1
+    assert watcher.stats["reports"] == 0
+
+
+def test_a_waiting_input_transition_is_dropped_when_the_generation_changed():
+    """A replacement process is not the session that blocked on input."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    reader = SequenceReader(
+        [rows, [row("wa-1", "waiting_input")], [row("wa-1", "waiting_input", generation="2")]]
+    )
+    watcher = ClusterStateWatcher(reader, recorder, recheck_delay_s=0.01)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        await settle(watcher)
+
+    run(drive())
+    assert recorder.reports == []
+    assert watcher.stats["recheck_drops"] == 1
+
+
+def test_a_waiting_input_transition_is_dropped_when_the_session_vanished():
+    """A session that left the listing is not reported."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    reader = SequenceReader([rows, [row("wa-1", "waiting_input")], [row("wa-other", "running")]])
+    watcher = ClusterStateWatcher(reader, recorder, recheck_delay_s=0.01)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        await settle(watcher)
+
+    run(drive())
+    assert recorder.reports == []
+    assert watcher.stats["recheck_drops"] == 1
+
+
+def test_a_failed_recheck_delivers_the_report():
+    """A failed query is not evidence the session left waiting_input."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    calls = {"count": 0}
+
+    async def read():
+        calls["count"] += 1
+        if calls["count"] == 3:
+            raise RuntimeError("cli missing")
+        if calls["count"] == 2:
+            return [row("wa-1", "waiting_input")]
+        return rows
+
+    watcher = ClusterStateWatcher(read, recorder, recheck_delay_s=0.01)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        await settle(watcher)
+
+    run(drive())
+    assert len(recorder.reports) == 1
+    assert watcher.stats["failures"] == 1
+    assert watcher.stats["recheck_drops"] == 0
+
+
+def test_an_empty_recheck_listing_delivers_the_report():
+    """An empty listing is not evidence the session left waiting_input."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    reader = SequenceReader([rows, [row("wa-1", "waiting_input")], []])
+    watcher = ClusterStateWatcher(reader, recorder, recheck_delay_s=0.01)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        await settle(watcher)
+
+    run(drive())
+    assert len(recorder.reports) == 1
+    assert watcher.stats["recheck_drops"] == 0
+
+
+def test_tick_does_not_wait_for_the_recheck_delay():
+    """The poll loop returns immediately while the confirmation sleeps."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=5.0)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        started = time.monotonic()
+        assert await watcher.tick() == 0
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0
+        await watcher.stop()
+
+    run(drive())
+    assert recorder.reports == []
+
+
+def test_stop_cancels_a_pending_recheck():
+    """A confirmation still waiting is cancelled, so nothing is delivered."""
+    rows = [row("wa-1", "running")]
+    recorder = Recorder()
+    watcher = ClusterStateWatcher(listing(rows), recorder, recheck_delay_s=5.0)
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "waiting_input")
+        assert await watcher.tick() == 0
+        assert len(watcher._recheck_tasks) == 1
+        await watcher.stop()
+        assert watcher._recheck_tasks == set()
+
+    run(drive())
+    assert recorder.reports == []
+
+
+def test_a_non_waiting_input_transition_is_not_rechecked():
+    """Only waiting_input is confirmed; another transition is delivered at once."""
+    rows = [row("wa-1", "failed")]
+    recorder = Recorder()
+    watcher = ClusterStateWatcher(
+        listing(rows),
+        recorder,
+        transitions="failed_to_running",
+        recheck_delay_s=30.0,
+    )
+
+    async def drive():
+        await watcher.tick()
+        rows[0] = row("wa-1", "running")
+        assert await watcher.tick() == 1
+        assert len(recorder.reports) == 1
+        assert watcher.stats["rechecks"] == 0
+
+    run(drive())
+
+
+def test_the_recheck_delay_is_clamped():
+    """Zero disables the re-read; a negative or huge value is bounded."""
+    assert ClusterStateWatcher(listing([]), Recorder(), recheck_delay_s=0).recheck_delay_s == 0.0
+    assert (
+        ClusterStateWatcher(listing([]), Recorder(), recheck_delay_s=-5).recheck_delay_s
+        == 30.0
+    )
+    assert (
+        ClusterStateWatcher(listing([]), Recorder(), recheck_delay_s=99999).recheck_delay_s
+        == 3600.0
+    )

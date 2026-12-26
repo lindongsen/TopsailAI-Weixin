@@ -237,6 +237,9 @@ Must have.
 - Given the blocked-text rule is disabled by configuration, then a blocked text is delivered as before.
 - Given a message is refused, then the log records the sender, the classification, the length, and the kind, and never the message text.
 - Given the cluster state watcher is enabled, when a session transitions from `running` to `waiting_input`, then the bridge delivers a report through the bridge socket and the operator receives a WeChat message.
+- Given the cluster state watcher is enabled, when a session transitions to `waiting_input`, then the report is withheld until a second read after the configured delay still finds the session blocked, and a session that moved on, changed generation, or left the listing is not reported.
+- Given a `waiting_input` confirmation is waiting for its delay, then the poll loop keeps polling and never waits for the delay.
+- Given a `waiting_input` confirmation re-read fails or returns no rows, then the report is delivered and the reason is logged, because a failed query is not evidence that the session left `waiting_input`.
 - Given the cluster state watcher is enabled, when the listener restarts, then the watcher resumes polling and delivers transitions without requiring a terminal session.
 - Given the cluster state watcher is enabled, when a session's generation changes, then the watcher suppresses the transition report, because a generation change is a replacement, not a state transition.
 - Given the cluster state watcher is enabled, when a session is first observed in the target state of a configured transition, then the watcher reports it once, because a session that finishes its first turn inside one poll interval is never seen in its previous state.

@@ -257,6 +257,7 @@ class Listener:
             state_path=config.watcher_state_path,
             log=log.write,
             run_hooks=self._state_hooks.run,
+            recheck_delay_s=config.watcher_recheck_delay_s,
         )
         self._pending = deque()
         self._pending_event = asyncio.Event()
