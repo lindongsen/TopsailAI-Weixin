@@ -226,9 +226,16 @@ WeChat, and never reads the listener's state files.
 
 It adds no bridge action: it uses the existing `recent`, `status`, `send` and
 `inject_inbound` actions, because the dispatch table is pinned by the skill
-document guard and the skill belongs to another ledger. A message typed on the
-page enters the listener's own inbound intake through `inject_inbound` and is
-mirrored to the configured WeChat conversation through `send`; the injection
+document guard and the skill belongs to another ledger. The page mirrors both
+directions, so it reads `recent` with the opt-in `include_outbound` parameter:
+the bridge then merges the messages it received from WeChat with the ones it
+sent to it, in arrival order, each labelled with its direction. The outbound
+records live in a second bounded buffer on `ListenerState`, written by the
+listener's `_send_text` and `_send_media` only after the adapter accepted the
+message, so a refused or failed send never appears on the page; the default
+`recent` read stays inbound-only and keeps its reply shape. A message typed on
+the page enters the listener's own inbound intake through `inject_inbound` and
+is mirrored to the configured WeChat conversation through `send`; the injection
 runs first, so a message the listener refuses is never mirrored.
 
 There is no user identity: no login, no account, and no user id in the page or

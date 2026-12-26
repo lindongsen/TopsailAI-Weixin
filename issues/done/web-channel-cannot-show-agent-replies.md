@@ -46,3 +46,16 @@ updated in the same logical unit.
 
 - `docs/PRD.md` non-goal: showing the agent's own replies on the web page.
 - `docs/Contract.md` S-09.
+
+## Resolution
+
+Resolved on 2026-12-26. The bridge keeps a bounded record of both directions
+and exposes it through the existing `recent` action with an opt-in
+`include_outbound` parameter, so the dispatch table stays at eleven actions and
+the skill document guard is untouched. `ListenerState` holds the outbound
+records in a second bounded buffer written by the listener's `_send_text` and
+`_send_media` only after the adapter accepted the message, and the merged view
+is ordered by a local arrival counter because the two directions carry
+timestamps from different clocks. The web page asks for both directions and
+labels each message with its direction. The PRD non-goal was removed and the
+acceptance criteria extended; see `docs/PRD.md` and `docs/Contract.md` S-09.

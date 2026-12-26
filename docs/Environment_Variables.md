@@ -70,7 +70,7 @@ the gateway file wins over the default here.
 |---|---|---|---|
 | `TOPSAILAI_WEIXIN_WEB_HOST` | string | `127.0.0.1` | Address the web channel binds; loopback by default because the channel has no authentication |
 | `TOPSAILAI_WEIXIN_WEB_PORT` | int | `8787` | TCP port the web channel listens on; an invalid value falls back to the default |
-| `TOPSAILAI_WEIXIN_WEB_MAX_MESSAGES` | int | `50` | How many recent inbound messages the page asks the bridge for; clamped to the bridge's own limit of 50 |
+| `TOPSAILAI_WEIXIN_WEB_MAX_MESSAGES` | int | `50` | How many recent messages the page asks the bridge for, both directions included; clamped to the bridge's own limit of 50 |
 | `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS` | csv | `localhost,127.0.0.1,::1` | Host names the channel answers to; a request with any other Host header is refused, so a foreign page cannot reach the loopback port through DNS rebinding. An empty value falls back to the loopback names rather than disabling the check |
 
 The bridge socket and timeout follow the listener's own settings:

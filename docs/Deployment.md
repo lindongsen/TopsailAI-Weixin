@@ -551,19 +551,23 @@ journalctl -u topsailai-weixin-web -f
 ```
 
 It binds `127.0.0.1:8787` by default and serves the page at `/`. The page shows
-the messages the bridge has received from WeChat and lets the operator type one
-message; that message enters the listener's own inbound intake and is mirrored
-to the configured WeChat conversation. There is no login and no user identity:
-the single recipient is the configured operator, resolved from the first entry
-of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, so an empty allowlist leaves no recipient
-and the channel refuses to send.
+the conversation the way WeChat shows it: the messages the bridge has received
+from WeChat and the messages the bridge sent to it, in one list ordered by
+arrival and each labelled with its direction, so a reply the agent sends to the
+external WeChat user appears on the page too. The page also lets the operator
+type one message; that message enters the listener's own inbound intake and is
+mirrored to the configured WeChat conversation. There is no login and no user
+identity: the single recipient is the configured operator, resolved from the
+first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, so an empty allowlist leaves no
+recipient and the channel refuses to send.
 
 Access control is structural rather than a login: the server binds loopback by
 default, refuses a request whose Host header is not an allowed host name,
 requires a JSON content type and a custom request header on the send endpoint so
-a cross-origin page cannot drive it, and bounds the request body. Because the
-bridge exposes only the messages it received from WeChat, the page shows the
-inbound side; the agent's own replies are not shown.
+a cross-origin page cannot drive it, and bounds the request body. The outbound
+half is read through the same `recent` action with its opt-in
+`include_outbound` parameter, and an outbound message is recorded only after the
+send to WeChat succeeded, so a refused or failed send never appears on the page.
 
 The channel adds no bridge action and reuses the existing `recent`, `status`,
 `send` and `inject_inbound` actions. Its settings are
@@ -713,7 +717,7 @@ Nothing grows without limit, which matters because the listener runs for weeks.
 | Resource | Bound |
 |---|---|
 | listener log | rotated at 5 MB, 3 backups kept, every deletion logged |
-| recent messages | 200, oldest dropped |
+| recent messages | 200 inbound and 200 outbound, each buffer dropping its oldest |
 | context tokens | 200, least recently used evicted |
 | inbound queue | 100 pending messages, then new ones are dropped |
 | progress queue | 50 pending reports, oldest dropped |
