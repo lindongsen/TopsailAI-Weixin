@@ -367,6 +367,8 @@ Ownership: the bridge owns WeChat authentication, the inbound intake, the contex
 
 Forbidden crossings: the web channel MUST NOT own or read the bot token, MUST NOT poll WeChat, MUST NOT read the listener's state files or context-token store directly, MUST NOT import listener internals, and MUST NOT add a second intake path into the agent. Access control is structural rather than a login: the server binds loopback by default, refuses a request whose Host header is not an allowed host name, requires a JSON content type and a custom request header on the send endpoint so a cross-origin page cannot drive it, and bounds the request body.
 
+Packaging boundary: the channel ships as its own Debian package with its own systemd unit and its own configuration template, and the listener package carries no `web/` module. The web package depends on the listener package because the bridge socket belongs to the listener, and it runs as the listener unit's account because that socket is mode `0600`. The channel owns no credential and no state, so removing its package leaves the listener package, its credentials and its state directory untouched. The listen address and port are configuration in the channel's own env file, never a constant in the unit.
+
 ## S-10 Connect marker boundary
 
 The connect marker is one file that decides whether the listener connects to external WeChat at startup. It is a gate on the same systemd unit, complementary to the failover component: failover decides which host runs the bridge unit (S-06), and the marker decides whether that unit talks to WeChat.

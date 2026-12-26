@@ -1,0 +1,19 @@
+Source: topsailai-weixin-web
+Section: net
+Priority: optional
+Maintainer: DawsonLin <lin_dongsen@126.com>
+Package: topsailai-weixin-web
+Version: __VERSION__
+Architecture: __ARCH__
+Depends: topsailai-weixin, python3 (>= 3.11), systemd, bash
+Description: Local web channel for the TopsailAI WeChat bridge
+ Serves a local page that mirrors the WeChat conversation and lets the
+ operator type one message. It is a client of the bridge socket, not a second
+ listener: it never owns the bot token, never polls WeChat, and never reads
+ the listener's state files.
+ .
+ The package installs the channel, the shared bridge client it imports, the
+ systemd unit template and the configuration template under __INSTALL_DIR__.
+ postinst enables and starts the unit, so the channel is managed by systemd
+ from the moment the package is installed. It deliberately contains no
+ credentials: the bot token stays with the listener package.

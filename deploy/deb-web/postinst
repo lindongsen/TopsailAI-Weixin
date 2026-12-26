@@ -1,0 +1,101 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-12-26
+# Purpose: Install, enable and start the web channel unit after unpacking.
+#
+# Unlike the listener, the web channel needs no QR login: it is a client of the
+# bridge socket, so it can start as soon as the package is installed. The unit
+# is therefore rendered, enabled and started here, and a brief readiness poll
+# reports an immediate bind failure instead of leaving a restart loop silent.
+#
+# The run account is the listener unit's `User=` when that unit is installed,
+# because the bridge socket is mode 0600 and owned by the listener's account. A
+# channel running as another account could not reach the socket at all.
+
+set -euo pipefail
+
+INSTALL_DIR="__INSTALL_DIR__"
+LISTENER_DIR="/opt/topsailai-weixin"
+UNIT_NAME="topsailai-weixin-web.service"
+UNIT_TEMPLATE="${INSTALL_DIR}/deploy/${UNIT_NAME}"
+UNIT_TARGET="/etc/systemd/system/${UNIT_NAME}"
+LISTENER_UNIT="/etc/systemd/system/topsailai-weixin.service"
+
+function log() {
+    echo "[topsailai-weixin-web] $*"
+}
+
+function error_quit() {
+    echo "[topsailai-weixin-web] ERROR: $*" >&2
+    exit 1
+}
+
+# --- Run account ------------------------------------------------------------
+
+RUN_USER="root"
+if [ -f "${LISTENER_UNIT}" ]; then
+    listener_user="$(sed -n 's/^User=//p' "${LISTENER_UNIT}" | head -1)"
+    if [ -n "${listener_user}" ]; then
+        RUN_USER="${listener_user}"
+    fi
+fi
+RUN_HOME="$(getent passwd "${RUN_USER}" | cut -d: -f6)"
+[ -n "${RUN_HOME}" ] || error_quit "cannot resolve the home directory of ${RUN_USER}"
+
+# --- Gateway directory ------------------------------------------------------
+#
+# Real configuration lives outside the project tree, so a public checkout never
+# carries a live token. TOPSAILAI_HOME resolves in three tiers: an explicit
+# value, then $HOME/.topsailai, then /topsailai. The realpath is used because
+# systemd resolves real inodes, and the home directory may be a symlink.
+TOPSAILAI_HOME="${TOPSAILAI_HOME:-${RUN_HOME}/.topsailai}"
+[ -d "${TOPSAILAI_HOME}" ] || TOPSAILAI_HOME="/topsailai"
+GATEWAY_DIR="$(readlink -f "${TOPSAILAI_HOME}")/gateway/topsailai-weixin"
+
+# --- Unit -------------------------------------------------------------------
+
+[ -f "${UNIT_TEMPLATE}" ] || error_quit "unit template missing: ${UNIT_TEMPLATE}"
+
+log "installing ${UNIT_TARGET} (user ${RUN_USER})"
+sed \
+    -e "s|__WEB_DIR__|${INSTALL_DIR}|g" \
+    -e "s|__LISTENER_DIR__|${LISTENER_DIR}|g" \
+    -e "s|__GATEWAY_DIR__|${GATEWAY_DIR}|g" \
+    -e "s|__USER__|${RUN_USER}|g" \
+    -e "s|__HOME__|${RUN_HOME}|g" \
+    "${UNIT_TEMPLATE}" > "${UNIT_TARGET}"
+chmod 0644 "${UNIT_TARGET}"
+
+WAS_ACTIVE=0
+if systemctl is-active --quiet "${UNIT_NAME}"; then
+    WAS_ACTIVE=1
+fi
+
+systemctl daemon-reload || error_quit "systemctl daemon-reload failed"
+systemctl enable "${UNIT_NAME}" || error_quit "systemctl enable failed"
+
+if [ "${WAS_ACTIVE}" -eq 1 ]; then
+    log "restarting ${UNIT_NAME}: it was already running"
+    systemctl restart "${UNIT_NAME}" || error_quit "systemctl restart failed"
+else
+    log "starting ${UNIT_NAME}"
+    systemctl start "${UNIT_NAME}" || error_quit "systemctl start failed"
+fi
+
+# --- Readiness --------------------------------------------------------------
+#
+# A bind failure exits at once, so a short wait followed by one state check
+# reports it instead of leaving a restart loop silent. The wait is deliberately
+# short: postinst must not block an install for long.
+sleep 1
+if systemctl is-active --quiet "${UNIT_NAME}"; then
+    log "service active: ${UNIT_NAME}"
+    log "follow the log with: journalctl -u ${UNIT_NAME} -f"
+    exit 0
+fi
+
+systemctl status "${UNIT_NAME}" --no-pager || true
+error_quit "service did not stay active; see journalctl -u ${UNIT_NAME}"
+
+exit 0

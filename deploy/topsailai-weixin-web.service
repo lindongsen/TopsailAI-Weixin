@@ -1,0 +1,73 @@
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-12-26
+# Purpose: Run the local web channel as a resident service beside the listener.
+#
+# The web channel is a bridge client, not a second listener: it never owns the
+# bot token, never polls WeChat, and never reads the listener's state files. It
+# speaks the JSON-line protocol over the bridge socket, so it must run as the
+# same account as the listener: that socket is mode 0600 and owned by the
+# listener's user. postinst resolves the account from the installed listener
+# unit and substitutes it below.
+#
+# The channel is stdlib-only Python, so the unit runs the system interpreter
+# directly: no uv sync, no virtualenv, and no network at service start. The
+# listener keeps uv because it needs the iLink SDK.
+
+[Unit]
+Description=TopsailAI WeChat bridge local web channel
+Documentation=file:__WEB_DIR__/README.md
+After=network-online.target topsailai-weixin.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__WEB_DIR__
+Environment=HOME=__HOME__
+# The install tree is root-owned and the service runs as another account, so a
+# bytecode cache could never be written there; skip the attempt.
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Same host-level dbus guard as the listener unit: a child that inherits this
+# environment must not autolaunch a session bus and a keyring daemon.
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent-bus-socket
+
+# Two files are sourced, in this order:
+#
+#   1. the gateway weixin.env, which owns the bridge socket, the timeout and the
+#      operator (the first entry of TOPSAILAI_WEIXIN_ALLOWED_USERS);
+#   2. config/weixin-web.env, which owns the listen address, the port, the
+#      message bound and the allowed host names.
+#
+# Both use ${VAR:-default}, which systemd's EnvironmentFile does NOT expand: it
+# would pass the literal text "${TOPSAILAI_WEIXIN_WEB_PORT:-8787}" as the value.
+# They are therefore sourced by bash, which is what they were written for. The
+# gateway file is sourced first, so a value set there wins over the web file's
+# default. The gateway file is optional: without it the channel falls back to
+# the code defaults and refuses to send, because no operator is configured.
+#
+# PROJECT_DIR and GATEWAY_DIR are shell variables, not exported ones: the
+# gateway file uses them to derive its defaults, and `set -a` only exports
+# assignments made after it, so neither leaks into the server's environment.
+# PROJECT_DIR names the listener install tree, because the gateway file derives
+# its hook and plugin paths from it; the channel reads none of them, but a
+# wrong value would still be a lie in the environment.
+ExecStart=/bin/bash -c 'PROJECT_DIR=__LISTENER_DIR__ GATEWAY_DIR=__GATEWAY_DIR__; set -a; if [ -f __GATEWAY_DIR__/weixin.env ]; then . __GATEWAY_DIR__/weixin.env; fi; . __WEB_DIR__/config/weixin-web.env; set +a; exec /usr/bin/python3 web/web_server.py'
+
+Restart=always
+RestartSec=5
+
+# The channel writes nothing outside its own stdout, so the rest of the
+# filesystem stays read-only to it.
+NoNewPrivileges=yes
+# PrivateTmp is deliberately off, for the same reason as the listener unit: with
+# it on, every restart creates a new private /tmp and orphans the previous one,
+# leaving a dangling bind mount whose backing directory is gone.
+PrivateTmp=no
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=topsailai-weixin-web
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,38 @@
+#!/bin/bash
+# Author: DawsonLin
+# Email: lin_dongsen@126.com
+# Created: 2026-12-26
+# Purpose: Stop and remove the web channel unit when the package is removed.
+#
+# An upgrade leaves the unit in place: postinst rewrites it and restarts the
+# service, so stopping it here would only add an outage. On remove and purge the
+# unit is stopped, disabled and deleted, because a unit file that outlives its
+# package points at a program that no longer exists and fails at every boot.
+#
+# The channel owns no state: it reads the bridge socket and writes nothing, so
+# there is nothing to preserve. The listener package keeps the bot credentials.
+
+set -euo pipefail
+
+UNIT_NAME="topsailai-weixin-web.service"
+UNIT_TARGET="/etc/systemd/system/${UNIT_NAME}"
+
+function log() {
+    echo "[topsailai-weixin-web] $*"
+}
+
+case "${1:-}" in
+    remove|purge|deconfigure)
+        if [ -f "${UNIT_TARGET}" ]; then
+            systemctl stop "${UNIT_NAME}" || true
+            systemctl disable "${UNIT_NAME}" || true
+            rm -f "${UNIT_TARGET}"
+            systemctl daemon-reload || true
+            log "removed ${UNIT_TARGET}"
+        fi
+        ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+        ;;
+esac
+
+exit 0

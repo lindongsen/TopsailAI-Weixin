@@ -29,13 +29,15 @@ One host, one systemd unit, no inbound port, no database, no container.
 | `hooks/weixin_notice.py` | short-lived hook per input prompt | TopsailAI, from the listener's environment |
 | `hooks/weixin_tool_notify.py` | Hook Point Module inside the agent process | TopsailAI, bound through `TOPSAILAI_HOOK_POINTS` |
 | `hooks/weixin_summary_notify.py` | Hook Point Module inside the agent process | TopsailAI, bound through `TOPSAILAI_HOOK_POINTS` |
-| `web/web_server.py` | optional local process, started by hand | the operator, when the web channel is wanted |
+| `web/web_server.py` | resident systemd service | `topsailai-weixin-web.service` |
 | TopsailAI agent | one headless agent session | the listener, through the public `topsailai` CLI |
 
-The listener is the only long-lived process. It owns the bot token and the
-long-poll cursor, and it owns the lifecycle of the agent it launched. The agent
-is not a child of the listener: it is launched through the CLI, which reparents
-it, so the listener stops it explicitly with `topsailai workspace kill` during
+The listener is the long-lived process that owns the bot. It owns the bot token
+and the long-poll cursor, and it owns the lifecycle of the agent it launched.
+The web channel is a second long-lived process, but it owns no credential and no
+conversation state: it is a client of the bridge socket. The agent is not a
+child of the listener: it is launched through the CLI, which reparents it, so
+the listener stops it explicitly with `topsailai workspace kill` during
 shutdown. It asks for a graceful exit first and signals the exact process only
 when the agent is busy or does not leave in time.
 
@@ -96,6 +98,40 @@ Two consequences follow from that omission:
 `config/weixin.env` is declared in `conffiles`, so an operator edit survives an
 upgrade. `postrm` preserves `<state>/` even on purge, so removing the package
 never destroys the bot identity.
+
+### The web channel is its own package
+
+The web channel ships as a second package, `topsailai-weixin-web`, because it is
+a separate process with its own unit, its own configuration template and its own
+lifecycle. It installs to `/opt/topsailai-weixin-web` and carries `web/`, the
+shared bridge client `plugin_weixin/weixin_bridge.py` it imports, its unit
+template and its `config/weixin-web.env` template. The listener package no
+longer carries `web/`, so the channel has exactly one owner.
+
+```bash
+make deb-web            # build dist/topsailai-weixin-web_<version>_all.deb
+make verify-web-package # list the contents and prove no secret ships
+make deploy-web DEPLOY_HOST=<ssh-host>  # copy to that host and run dpkg -i
+```
+
+The package depends on `topsailai-weixin`, so install the listener package
+first; `dpkg` refuses the web package otherwise. Unlike the listener, the web
+channel needs no QR login and no credential, so its `postinst` renders the unit,
+enables it and starts it: the channel is managed by systemd from the moment the
+package is installed. `prerm` stops, disables and deletes the unit on remove and
+purge, and leaves it running during an upgrade for `postinst` to restart.
+
+The unit runs `/usr/bin/python3` directly rather than `uv`: the channel is
+stdlib-only Python, so it needs no virtualenv and no network at service start.
+It runs as the listener unit's `User=` when that unit is installed, because the
+bridge socket is mode `0600` and owned by the listener's account.
+
+`config/weixin-web.env` is declared in `conffiles`, so an operator edit survives
+an upgrade. The unit sources the gateway `weixin.env` first and
+`config/weixin-web.env` second, so a value set in the gateway file wins over the
+web file's default. Both files use `${VAR:-default}`, which systemd's
+`EnvironmentFile` does not expand, so the unit sources them with bash, the same
+way the listener unit does.
 
 The skill document ships inside the package at
 `/opt/topsailai-weixin/skills/topsailai-weixin/SKILL.md`, and `postinst` links
@@ -503,13 +539,15 @@ consumes that marker atomically, so a terminal turn sends nothing to WeChat.
 
 ### The local web channel
 
-The web channel is an optional local page that mirrors the WeChat conversation.
-It is a separate process beside the listener and a client of the bridge socket,
-so it never owns the bot token, never polls WeChat, and never reads the
-listener's state files. Start it by hand when it is wanted:
+The web channel is a local page that mirrors the WeChat conversation. It is a
+separate process beside the listener and a client of the bridge socket, so it
+never owns the bot token, never polls WeChat, and never reads the listener's
+state files. It ships as its own package and runs as its own systemd unit, so it
+is enabled and started by the package install rather than by hand:
 
 ```bash
-uv run python web/web_server.py
+sudo systemctl status topsailai-weixin-web
+journalctl -u topsailai-weixin-web -f
 ```
 
 It binds `127.0.0.1:8787` by default and serves the page at `/`. The page shows
@@ -530,8 +568,15 @@ inbound side; the agent's own replies are not shown.
 The channel adds no bridge action and reuses the existing `recent`, `status`,
 `send` and `inject_inbound` actions. Its settings are
 `TOPSAILAI_WEIXIN_WEB_HOST`, `TOPSAILAI_WEIXIN_WEB_PORT`,
-`TOPSAILAI_WEIXIN_WEB_MAX_MESSAGES` and `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS`;
-see `docs/Environment_Variables.md`.
+`TOPSAILAI_WEIXIN_WEB_MAX_MESSAGES` and `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS`,
+read from `config/weixin-web.env`; see `docs/Environment_Variables.md`.
+
+The listen address and the port are both configuration, never a constant in the
+unit: edit `TOPSAILAI_WEIXIN_WEB_HOST` or `TOPSAILAI_WEIXIN_WEB_PORT` in
+`/opt/topsailai-weixin-web/config/weixin-web.env` and restart the unit. The
+default port is `8787`; change it when another process already holds that port,
+and add the host name to `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS` when binding a
+non-loopback address, or every request is refused by the Host check.
 
 ## Routine operations
 
@@ -542,6 +587,9 @@ see `docs/Environment_Variables.md`.
 | stop the service | `sudo systemctl stop topsailai-weixin` |
 | restart after a config change | `sudo systemctl restart topsailai-weixin` |
 | follow the log | `journalctl -u topsailai-weixin -f` |
+| stop the web channel | `sudo systemctl stop topsailai-weixin-web` |
+| restart the web channel after a config change | `sudo systemctl restart topsailai-weixin-web` |
+| follow the web channel log | `journalctl -u topsailai-weixin-web -f` |
 | run the test suite | `./scripts/test.sh` |
 
 `start.sh` delegates to systemd and then shows the state. It never starts a
@@ -559,6 +607,8 @@ getupdates cursor. The listener also holds an instance lock at
 | the agent workspace or state directory | edit the gateway `weixin.env`, then restart |
 | a hook timeout | edit the gateway `weixin.env`, then restart |
 | `HOME`, `PATH`, the dbus guard | edit `deploy/topsailai-weixin.service`, then re-run `sudo ./scripts/install-service.sh` |
+| the web listen address or port | edit `TOPSAILAI_WEIXIN_WEB_HOST` or `TOPSAILAI_WEIXIN_WEB_PORT` in `/opt/topsailai-weixin-web/config/weixin-web.env`, then `sudo systemctl restart topsailai-weixin-web` |
+| the web allowed host names | edit `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS` in the same file, then restart the web unit |
 
 The file is sourced at process start, so nothing takes effect until the service
 restarts. The gateway `weixin.env` is seeded from `config/weixin.env` only when
@@ -591,6 +641,17 @@ This stops the listener and removes the unit. The state directory is left in
 place on purpose: it holds the bot credentials, and `.state/credentials.json` is
 tracked by git in this project, so deleting it means scanning a new QR code.
 Remove `<project>/.state` only when the bot identity should be discarded.
+
+The web channel package is upgraded and removed the same way, with its own
+package name:
+
+```bash
+sudo dpkg -i topsailai-weixin-web_<version>_all.deb   # upgrade: postinst restarts the unit
+sudo dpkg -r topsailai-weixin-web                     # prerm stops, disables and deletes the unit
+```
+
+Removing the web package leaves the listener package, its credentials and its
+state directory untouched, because the channel owns none of them.
 
 ## Troubleshooting
 

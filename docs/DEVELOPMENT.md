@@ -42,9 +42,12 @@ The `Makefile` is the single entry point. Run `make help` for the full list.
 | --- | --- |
 | `make build` | Resolves the dependency lock without installing the project. |
 | `make test` | Runs the unit, integration, and BDD suites. |
-| `make package` | Assembles the release payload under `dist/`. |
-| `make deb` | Builds the Debian package from the payload. |
-| `make verify-package` | Installs the package into a throwaway root and checks the layout. |
+| `make package` | Assembles the listener payload under `.tmp/deb`. |
+| `make deb` | Builds the listener Debian package from the payload. |
+| `make package-web` | Assembles the web channel payload under `.tmp/deb-web`. |
+| `make deb-web` | Builds the web channel Debian package from its payload. |
+| `make verify-package` | Installs the listener package into a throwaway root and checks the layout. |
+| `make verify-web-package` | Installs the web channel package into a throwaway root and checks the layout. |
 | `make sync-check` | Confirms `VERSION` and the package version agree. |
 | `make release` | Cuts a release: verifies the version, tags, pushes, and verifies the tag. |
 | `make clean` | Removes build output. |
@@ -234,6 +237,14 @@ first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, the same convention the listene
 and the hooks use. Access control is structural rather than a login: loopback
 bind by default, a Host header check, a JSON content type plus a custom request
 header on the send endpoint, and a bounded request body.
+
+The channel ships as its own Debian package, `topsailai-weixin-web`, with its own
+unit `topsailai-weixin-web.service` and its own configuration template
+`config/weixin-web.env`. The listener package no longer carries `web/`, so the
+channel has one owner. The unit runs `/usr/bin/python3` directly rather than
+`uv`, because the channel is stdlib-only Python: no virtualenv and no network at
+service start. `make deb-web` builds the package and `make verify-web-package`
+proves its layout and that no secret ships.
 
 ## Related documents
 

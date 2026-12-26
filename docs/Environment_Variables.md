@@ -61,6 +61,11 @@ variables. It has no user identity and no login; the single recipient it may
 address is the configured operator, resolved from the first entry of
 `TOPSAILAI_WEIXIN_ALLOWED_USERS`, so no separate recipient key exists.
 
+The four web keys live in `config/weixin-web.env`, which belongs to the
+`topsailai-weixin-web` package and is declared in its `conffiles`. The unit
+sources the gateway `weixin.env` first and that file second, so a value set in
+the gateway file wins over the default here.
+
 | Variable | Type | Default | Meaning |
 |---|---|---|---|
 | `TOPSAILAI_WEIXIN_WEB_HOST` | string | `127.0.0.1` | Address the web channel binds; loopback by default because the channel has no authentication |
