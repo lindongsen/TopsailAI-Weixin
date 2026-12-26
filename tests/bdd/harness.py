@@ -214,6 +214,10 @@ class FakeIlink:
     def __init__(self) -> None:
         """Create an empty inbox and an empty send log."""
         self.sent = []
+        # Only the sends the server accepted. `sent` records every attempt,
+        # including the ones answered with a configured failure, so a scenario
+        # that proves a retry delivered a cached reply must read this list.
+        self.delivered = []
         self.polls = 0
         self.inbox = []
         self.media_payload = b""
@@ -239,6 +243,7 @@ class FakeIlink:
         self.sent.append(body)
         if self.send_error is not None:
             return web.json_response(self.send_error)
+        self.delivered.append(body)
         return web.json_response({"ret": 0})
 
     async def get_config(self, request: web.Request) -> web.Response:
@@ -584,8 +589,32 @@ class Harness:
         Returns:
             list: The text of each sent message.
         """
+        return self._texts_of(self.fake.sent)
+
+    def delivered_texts(self) -> list:
+        """Return the texts the fake server accepted, in send order.
+
+        `sent_texts` includes attempts the server answered with a configured
+        failure, so a scenario that proves a retry delivered a cached reply
+        must read this list instead.
+
+        Returns:
+            list: The text of each accepted message.
+        """
+        return self._texts_of(self.fake.delivered)
+
+    @staticmethod
+    def _texts_of(bodies: list) -> list:
+        """Extract the text of each outbound message body, in order.
+
+        Args:
+            bodies (list): Raw sendmessage request bodies.
+
+        Returns:
+            list: The text of each message that carried a text item.
+        """
         texts = []
-        for body in self.fake.sent:
+        for body in bodies:
             for item in (body.get("msg") or {}).get("item_list") or []:
                 text = (item.get("text_item") or {}).get("text")
                 if isinstance(text, str):

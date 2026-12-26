@@ -299,6 +299,62 @@ def test_single_cjk_punctuation_is_silently_ignored(tmp_path):
     assert listener._state.peek_pending_reply() == ""
 
 
+def test_ignored_special_character_flushes_a_cached_reply(tmp_path):
+    """An ignored message still retries the failed-reply cache.
+
+    The ignored message sends nothing of its own, but it proves the
+    conversation is reachable, so a reply stranded by a transient send failure
+    is delivered instead of waiting for the next real reply attempt.
+    """
+
+    listener = _listener(tmp_path)
+    listener._state.remember_context(SENDER, "ctx-1")
+    listener._state.cache_failed_reply(SENDER, "lost answer")
+
+    _handle(listener, _inbound("、"))
+
+    assert listener.sent == [(SENDER, "lost answer")]
+    assert listener._state.reply_cache().count() == 0
+    assert list(listener._pending) == []
+    assert listener._supervisor.delivered == []
+    assert listener._state.peek_pending_reply() == ""
+
+
+def test_ignored_special_character_keeps_a_cached_reply_when_the_flush_fails(tmp_path):
+    """A failed flush keeps the entry cached and never aborts the poll loop."""
+
+    listener = _listener(tmp_path)
+    listener._state.remember_context(SENDER, "ctx-1")
+    listener._state.cache_failed_reply(SENDER, "lost answer")
+
+    async def failing_send(user_id: str, context_token: str, text: str) -> None:
+        raise RuntimeError("prepare failed")
+
+    listener._adapter.send_text = failing_send
+
+    _handle(listener, _inbound("、"))
+
+    assert listener._state.reply_cache().entries() == [(SENDER, "lost answer")]
+    assert list(listener._pending) == []
+    assert listener._supervisor.delivered == []
+    with open(listener._config.log_path, "r", encoding="utf-8") as handle:
+        logged = handle.read()
+    assert "cached replies still pending" in logged
+
+
+def test_ignored_special_character_does_not_cache_its_own_context_token(tmp_path):
+    """The flush uses the conversation's cached token, not the ignored message."""
+
+    listener = _listener(tmp_path)
+    listener._state.cache_failed_reply(SENDER, "lost answer")
+
+    _handle(listener, _inbound("、"))
+
+    assert listener._state.context_token_for(SENDER) == ""
+    assert listener.sent == []
+    assert listener._state.reply_cache().entries() == [(SENDER, "lost answer")]
+
+
 def test_single_special_character_log_omits_the_character(tmp_path):
     """The ignore log records the classification but not the message text."""
 

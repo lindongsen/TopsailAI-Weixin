@@ -24,6 +24,17 @@ Feature: Inbound delivery
       | text |
       | 、   |
 
+  Scenario: An ignored lone special character delivers a cached reply
+    Given the bridge is running
+    And the operator has just sent a message
+    And the platform is failing every send
+    When the agent sends the final answer "here is the result"
+    And the platform accepts sends again
+    And the operator sends the text "、"
+    Then the cached reply "here is the result" is delivered to the operator
+    And the ignored message starts no agent turn
+    And the log records that a single special character was ignored
+
   Scenario: A single CJK ideograph is not silently ignored
     Given the bridge is running
     When the operator sends the text "中"

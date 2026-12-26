@@ -132,6 +132,12 @@ one word of a space-delimited language, is refused with a status reply. Control
 tokens, confirmation codes, numeric menu choices, single emoji, and
 multi-character text containing digits or punctuation remain deliverable.
 
+The ignored message still retries the failed-reply cache, because it proves the
+conversation is reachable: a reply stranded by a transient send failure is
+delivered instead of waiting for the next real reply attempt. The flush is the
+existing one, so its rules hold, and the ignored message sends no reply of its
+own.
+
 A message whose whole content is a bare shell word is refused the same way. The
 list is configuration, and the comparison is exact after trimming and case
 folding, never a substring search, so a real request is never swallowed. A

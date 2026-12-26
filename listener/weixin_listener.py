@@ -52,7 +52,7 @@ from inbound_validation import (
 from instance_lock import InstanceLock
 from message_index import MessageIndex
 from progress import ProgressReporter, format_stage
-from reply_cache import ReplyCache, deliver_or_cache
+from reply_cache import ReplyCache, deliver_or_cache, flush_pending_replies
 from rotating_log import RotatingLog
 from session_history import SessionHistory
 from slash_commands import run_cluster_command
@@ -697,6 +697,11 @@ class Listener:
                 f"ignored single special character from {message.user_id}: "
                 f"length={len(message.text.strip())} kind={message.kind}"
             )
+            # The ignored message sends nothing of its own, but it still proves
+            # the conversation is reachable, so it is a recovery trigger for the
+            # failed-reply cache: a reply stranded by a transient send failure is
+            # retried here instead of waiting for the next real reply attempt.
+            await self._flush_cached_replies(message.user_id)
             return
 
         # The context token is cached before dispatch because a command reply is
@@ -752,6 +757,41 @@ class Listener:
             f"queued message from {message.user_id}; {len(self._pending)} pending"
         )
         self._progress.notify(message.user_id, format_stage("received"))
+
+    async def _flush_cached_replies(self, user_id: str) -> None:
+        """Retry the failed-reply cache without sending a reply of its own.
+
+        A message the bridge ignores still proves the conversation is reachable,
+        so it is a recovery trigger for the cache: a reply stranded by a
+        transient send failure is retried here instead of waiting for the next
+        real reply attempt. The flush is the existing one, so its rules hold:
+        oldest first, an entry whose conversation has no cached context token is
+        kept and skipped, a send failure stops the flush and keeps the remaining
+        entries in order, and a delivered entry is removed. A send failure is
+        therefore never raised into the poll loop; it is logged here so a
+        channel that is still down stays visible.
+
+        Args:
+            user_id (str): The WeChat user whose message triggered the flush.
+        """
+        cache = self._state.reply_cache()
+        delivered = await flush_pending_replies(
+            cache,
+            self._send_text,
+            lambda uid: bool(self._state.context_token_for(uid)),
+        )
+        if delivered:
+            self._log.write(
+                f"flushed {delivered} cached replies after ignoring a message "
+                f"from {user_id}"
+            )
+            return
+        remaining = cache.count()
+        if remaining:
+            self._log.write(
+                f"cached replies still pending after ignoring a message from "
+                f"{user_id}: {remaining} cached"
+            )
 
     async def _answer_command(self, message: InboundMessage, reply: str) -> None:
         """Send a command reply and keep it out of the agent path.

@@ -279,3 +279,47 @@ def receipts_sent_once(harness):
     texts = harness.sent_texts()
     assert texts.count("ℹ️ Message received.") == 1, texts
     assert texts.count("✅ Message delivered to the agent.") == 1, texts
+
+
+@given("the operator has just sent a message")
+def operator_has_just_sent(harness):
+    """Deliver one operator message so a reply target and token exist."""
+    harness.send_raw(text_message("what is the status?", user=HUMAN))
+    harness.wait_until(
+        lambda: harness.agent.delivered, "the agent to receive the message"
+    )
+
+
+@given("the platform is failing every send")
+def platform_fails_every_send(harness):
+    """Make the fake iLink server reject every sendmessage call."""
+    harness.fake.send_error = {"ret": -1, "errmsg": "prepare failed"}
+
+
+@when('the agent sends the final answer "here is the result"')
+def agent_sends_final_answer(harness):
+    """Call reply_pending while the platform rejects sends, so it is cached."""
+    harness.bridge({"action": "reply_pending", "text": "here is the result"})
+    assert harness.last_reply["ok"] is False
+
+
+@when("the platform accepts sends again")
+def platform_accepts_sends(harness):
+    """Let the fake iLink server accept sendmessage calls again."""
+    harness.fake.send_error = None
+
+
+@then('the cached reply "here is the result" is delivered to the operator')
+def cached_reply_delivered(harness):
+    """Assert the ignored message retried the cache and delivered the reply."""
+    harness.wait_until(
+        lambda: "here is the result" in harness.delivered_texts(),
+        "the cached reply to reach WeChat",
+    )
+
+
+@then("the ignored message starts no agent turn")
+def ignored_message_starts_no_agent_turn(harness):
+    """Assert the lone special character never reached the agent."""
+    harness.run(_settle())
+    assert harness.agent.delivered == ["what is the status?"]
