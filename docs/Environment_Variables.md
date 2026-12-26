@@ -51,6 +51,23 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_MESSAGE_INDEX_PATH` | path | `<state>/messages.json` | Bounded record of observed message ids used to resolve a quote that carries only a `msg_id` |
 | `TOPSAILAI_WEIXIN_MESSAGE_INDEX_MAX` | int | `200` | Maximum retained message ids in that record; the oldest entry is dropped beyond it |
 
+## Web channel settings
+
+The web channel is a separate process beside the listener, so it reads its own
+variables. It has no user identity and no login; the single recipient it may
+address is the configured operator, resolved from the first entry of
+`TOPSAILAI_WEIXIN_ALLOWED_USERS`, so no separate recipient key exists.
+
+| Variable | Type | Default | Meaning |
+|---|---|---|---|
+| `TOPSAILAI_WEIXIN_WEB_HOST` | string | `127.0.0.1` | Address the web channel binds; loopback by default because the channel has no authentication |
+| `TOPSAILAI_WEIXIN_WEB_PORT` | int | `8787` | TCP port the web channel listens on; an invalid value falls back to the default |
+| `TOPSAILAI_WEIXIN_WEB_MAX_MESSAGES` | int | `50` | How many recent inbound messages the page asks the bridge for; clamped to the bridge's own limit of 50 |
+| `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS` | csv | `localhost,127.0.0.1,::1` | Host names the channel answers to; a request with any other Host header is refused, so a foreign page cannot reach the loopback port through DNS rebinding. An empty value falls back to the loopback names rather than disabling the check |
+
+The bridge socket and timeout follow the listener's own settings:
+`TOPSAILAI_WEIXIN_BRIDGE_SOCKET` and `TOPSAILAI_WEIXIN_TIMEOUT_MS`.
+
 ## Agent settings
 
 | Variable | Type | Default | Meaning |

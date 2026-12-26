@@ -29,6 +29,7 @@ One host, one systemd unit, no inbound port, no database, no container.
 | `hooks/weixin_notice.py` | short-lived hook per input prompt | TopsailAI, from the listener's environment |
 | `hooks/weixin_tool_notify.py` | Hook Point Module inside the agent process | TopsailAI, bound through `TOPSAILAI_HOOK_POINTS` |
 | `hooks/weixin_summary_notify.py` | Hook Point Module inside the agent process | TopsailAI, bound through `TOPSAILAI_HOOK_POINTS` |
+| `web/web_server.py` | optional local process, started by hand | the operator, when the web channel is wanted |
 | TopsailAI agent | one headless agent session | the listener, through the public `topsailai` CLI |
 
 The listener is the only long-lived process. It owns the bot token and the
@@ -499,6 +500,38 @@ reaches the right person. A turn started from a terminal messages nobody.
 The reply hook runs after every final answer, including turns started from a
 terminal. The listener records which conversation is waiting and the bridge
 consumes that marker atomically, so a terminal turn sends nothing to WeChat.
+
+### The local web channel
+
+The web channel is an optional local page that mirrors the WeChat conversation.
+It is a separate process beside the listener and a client of the bridge socket,
+so it never owns the bot token, never polls WeChat, and never reads the
+listener's state files. Start it by hand when it is wanted:
+
+```bash
+uv run python web/web_server.py
+```
+
+It binds `127.0.0.1:8787` by default and serves the page at `/`. The page shows
+the messages the bridge has received from WeChat and lets the operator type one
+message; that message enters the listener's own inbound intake and is mirrored
+to the configured WeChat conversation. There is no login and no user identity:
+the single recipient is the configured operator, resolved from the first entry
+of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, so an empty allowlist leaves no recipient
+and the channel refuses to send.
+
+Access control is structural rather than a login: the server binds loopback by
+default, refuses a request whose Host header is not an allowed host name,
+requires a JSON content type and a custom request header on the send endpoint so
+a cross-origin page cannot drive it, and bounds the request body. Because the
+bridge exposes only the messages it received from WeChat, the page shows the
+inbound side; the agent's own replies are not shown.
+
+The channel adds no bridge action and reuses the existing `recent`, `status`,
+`send` and `inject_inbound` actions. Its settings are
+`TOPSAILAI_WEIXIN_WEB_HOST`, `TOPSAILAI_WEIXIN_WEB_PORT`,
+`TOPSAILAI_WEIXIN_WEB_MAX_MESSAGES` and `TOPSAILAI_WEIXIN_WEB_ALLOWED_HOSTS`;
+see `docs/Environment_Variables.md`.
 
 ## Routine operations
 

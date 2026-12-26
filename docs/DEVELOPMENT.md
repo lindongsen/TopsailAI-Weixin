@@ -62,6 +62,7 @@ or directory can be selected. Tests run without colour by default.
 
 ```text
 listener/          The long-running bridge process.
+web/               The optional local web channel that mirrors the conversation.
 plugin_weixin/     The tool the agent calls to send a message back.
 hooks/             Event hooks the bridge installs into the agent.
 config/            Operator configuration templates.
@@ -209,6 +210,28 @@ whole process group, so a wrapper's real work cannot survive as an orphan.
 
 The allowlist is checked before dispatch. If it ran after, any stranger who
 found the bot could run a destructive command against a live session.
+
+### The web channel is a bridge client, not a second listener
+
+The web channel lives in `web/` and runs as its own process beside the listener.
+It speaks the same JSON-line protocol over the bridge socket through the shared
+client in `plugin_weixin/weixin_bridge.py`, so there is one implementation of the
+socket call and its failure wording. It never owns the bot token, never polls
+WeChat, and never reads the listener's state files.
+
+It adds no bridge action: it uses the existing `recent`, `status`, `send` and
+`inject_inbound` actions, because the dispatch table is pinned by the skill
+document guard and the skill belongs to another ledger. A message typed on the
+page enters the listener's own inbound intake through `inject_inbound` and is
+mirrored to the configured WeChat conversation through `send`; the injection
+runs first, so a message the listener refuses is never mirrored.
+
+There is no user identity: no login, no account, and no user id in the page or
+its API. The single recipient is the configured operator, resolved from the
+first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, the same convention the listener
+and the hooks use. Access control is structural rather than a login: loopback
+bind by default, a Host header check, a JSON content type plus a custom request
+header on the send endpoint, and a bounded request body.
 
 ## Related documents
 

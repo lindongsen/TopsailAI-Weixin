@@ -93,6 +93,12 @@ PAYLOAD_TOOLS := \
 	plugin_weixin/weixin_chat.py \
 	plugin_weixin/weixin_media_tool.py
 
+PAYLOAD_WEB := \
+	web/web_config.py \
+	web/web_bridge.py \
+	web/web_page.py \
+	web/web_server.py
+
 PAYLOAD_SCRIPTS := \
 	scripts/attach.sh \
 	scripts/install-service.sh \
@@ -122,7 +128,7 @@ PAYLOAD_DATA := \
 	config/weixin.env \
 	deploy/topsailai-weixin.service
 
-PAYLOAD := $(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) $(PAYLOAD_SCRIPTS) $(PAYLOAD_DOCS) $(PAYLOAD_SKILLS) $(PAYLOAD_DATA)
+PAYLOAD := $(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) $(PAYLOAD_WEB) $(PAYLOAD_SCRIPTS) $(PAYLOAD_DOCS) $(PAYLOAD_SKILLS) $(PAYLOAD_DATA)
 
 # Files that must never appear in the package. Checked by verify-package.
 FORBIDDEN := \
@@ -158,7 +164,7 @@ build:
 	@uv sync --quiet
 	@echo "[build] checking modules compile"
 	@PYTHONPYCACHEPREFIX=$(TMP_DIR)/pycache uv run --quiet python -m compileall -q \
-		$(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS)
+		$(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) $(PAYLOAD_WEB)
 	@echo "[build] ok"
 
 test:
@@ -174,8 +180,8 @@ test:
 package:
 	@echo "[package] checking the allowlist covers every module"
 	@missing="$$(comm -23 \
-		<(ls listener/*.py hooks/*.py plugin_weixin/*.py | sort) \
-		<(printf '%s\n' $(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) | sort))"; \
+		<(ls listener/*.py hooks/*.py plugin_weixin/*.py web/*.py | sort) \
+		<(printf '%s\n' $(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) $(PAYLOAD_WEB) | sort))"; \
 	if [ -n "$$missing" ]; then \
 		echo "[package] FAIL: these modules are not in PAYLOAD:" >&2; \
 		printf '  %s\n' $$missing >&2; \

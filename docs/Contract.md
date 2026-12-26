@@ -26,6 +26,7 @@ This document defines the boundary between the WeChat iLink bridge and TopsailAI
 | S-06 | WeChat iLink bridge | Weixin failover component | Bridge to failover configuration | Weixin failover |
 | S-07 | WeChat iLink bridge | Agent Cluster state watcher | Bridge to cluster | WeChat bridge |
 | S-08 | WeChat iLink bridge | Local machine kernel counters | Bridge to local host | WeChat bridge |
+| S-09 | Local web channel | WeChat iLink bridge | Web channel to bridge | WeChat bridge |
 
 ## S-01 TopsailAI CLI boundary
 
@@ -347,6 +348,24 @@ Ownership: the kernel owns the counters; the bridge owns reading them, bounding 
 
 Forbidden crossings: the bridge MUST NOT read a process entry, a command line, an argument, a credential, an IP address, or any host secret through this seam, and MUST NOT shell out to an external tool. This seam MUST NOT be used to identify TopsailAI session ownership, which remains forbidden by S-01.
 
+## S-09 Local web channel boundary
+
+A local web channel mirrors the WeChat conversation for an operator sitting at the machine. It is a separate process beside the listener and a client of the bridge socket, so it is a seam of its own rather than part of S-01: it never owns the bot token, never polls WeChat, and never reads the listener's state files.
+
+Direction: web channel to bridge. The channel is the only caller; the bridge never calls back into the channel through this seam.
+
+Transport class: the same JSON-line protocol over the bridge Unix socket that every other client uses, through the shared client in `plugin_weixin/weixin_bridge.py`, so there is one implementation of the socket call and its failure wording. The channel adds no bridge action: it uses the existing `recent`, `status`, `send` and `inject_inbound` actions, because the dispatch table is pinned by the skill document guard and the skill belongs to another ledger.
+
+Exchanged semantics: the page reads the messages the bridge has received from WeChat through `recent`, reduced to the visible fields only, and it sends one message by feeding it through the listener's own inbound intake (`inject_inbound`) and mirroring it to the configured WeChat conversation (`send`). The injection runs first, so a message the listener refuses is never mirrored; a failed mirror is reported as a partial result, because the agent did receive the message. The channel introduces no user identity: no login, no account, and no user id in the page or its API. The single recipient is the configured operator, resolved from the first entry of `TOPSAILAI_WEIXIN_ALLOWED_USERS`, the same convention the listener and the hooks use; an empty allowlist leaves no operator and the channel refuses to send instead of guessing a recipient.
+
+Error behavior: an unreachable bridge, a refused injection, or a refused send is reported to the page as an explicit error and never as success. A failed mirror is reported separately from a failed injection, so the operator can tell whether the agent received the message.
+
+Timeout principle: every bridge call carries the configured timeout, so a stalled bridge cannot hold a page request open indefinitely.
+
+Ownership: the bridge owns WeChat authentication, the inbound intake, the context tokens, and the conversation routing. The web channel owns its page, its request validation, and the order of the injection and the mirror; it owns no conversation state.
+
+Forbidden crossings: the web channel MUST NOT own or read the bot token, MUST NOT poll WeChat, MUST NOT read the listener's state files or context-token store directly, MUST NOT import listener internals, and MUST NOT add a second intake path into the agent. Access control is structural rather than a login: the server binds loopback by default, refuses a request whose Host header is not an allowed host name, requires a JSON content type and a custom request header on the send endpoint so a cross-origin page cannot drive it, and bounds the request body.
+
 ## Ownership and invariants
 
 - TopsailAI owns agent lifecycle, session identity, process trees, runtime transport, and control semantics.
@@ -371,3 +390,4 @@ Forbidden crossings: the bridge MUST NOT read a process entry, a command line, a
 - No argv cluster command that runs arbitrary machine commands or launches an agent. `/ac` is not an argv command: it types text into a REPL whose own endpoint policy decides what `!` may run, and it never launches an agent.
 - No destructive cluster argv command without a bridge-owned, single-use, sender-bound confirmation code. `/ac stop` is not an argv command: its confirmation prompt belongs to the REPL, and the bridge surfaces that prompt without answering it.
 - No Agent Cluster state watcher that uses the interactive `watch -t` command, because it cannot run unattended. The resident watcher MUST poll `agent-cluster-cli list --json` and deliver through the bridge socket.
+- No web channel that owns the bot token, polls WeChat, reads the listener's state files or context-token store directly, imports listener internals, or adds a second intake path into the agent.

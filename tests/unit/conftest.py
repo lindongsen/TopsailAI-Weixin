@@ -10,7 +10,7 @@ import sys
 
 PROJECT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-for relative in ("plugin_weixin", "listener"):
+for relative in ("plugin_weixin", "listener", "web"):
     absolute = os.path.join(PROJECT_DIR, relative)
     if absolute not in sys.path:
         sys.path.insert(0, absolute)
