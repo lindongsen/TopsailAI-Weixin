@@ -126,7 +126,10 @@ class Listener:
         )
         self._state = ListenerState(
             _token_store=self._context_store,
-            _reply_cache=ReplyCache(max_entries=config.failed_reply_max),
+            _reply_cache=ReplyCache(
+                max_entries=config.failed_reply_max,
+                dedupe_window_s=config.reply_dedupe_window_s,
+            ),
         )
         self._state.restore_context(self._context_store.tokens())
         self._adapter = WeixinAdapter(

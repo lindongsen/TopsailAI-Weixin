@@ -34,6 +34,7 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_CONTEXT_TOKENS_MAX` | int | `200` | Maximum persisted conversation context tokens; the least recently used entry is dropped beyond this bound |
 | `TOPSAILAI_WEIXIN_QUEUE_MAX` | int | `100` | Pending inbound messages before new ones are dropped |
 | `TOPSAILAI_WEIXIN_FAILED_REPLY_MAX` | int | `100` | Maximum replies kept after a transient send failure (for example `prepare failed`); they are resent in order once a later send succeeds, and the oldest entry is dropped when the bound is exceeded |
+| `TOPSAILAI_WEIXIN_REPLY_DEDUPE_WINDOW_S` | float | `300` | Seconds during which a text a flush already delivered is not sent again when a retry of the same text arrives; the record keeps the most recent 200 texts, and `0` disables the record |
 | `TOPSAILAI_WEIXIN_PROGRESS` | bool | `1` | Send progress notices into the conversation |
 | `TOPSAILAI_WEIXIN_RECEIPT_WINDOW_S` | float | `300` | Seconds during which the two per-message receipts (`Message received.` and `Message delivered to the agent.`) are sent at most once per conversation, so a burst of messages does not flood the chat; `0` disables the throttle |
 | `TOPSAILAI_WEIXIN_SHORT_MESSAGE_GUARD` | bool | `1` | Silently ignore one Unicode punctuation or symbol character except emoji and the slash command prefix, and refuse other configured short or blocked text, so an accidental send never costs an agent turn; set to `0` to restore unfiltered handling |

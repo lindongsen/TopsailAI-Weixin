@@ -193,6 +193,39 @@ def test_a_retried_reply_is_not_sent_twice_by_the_flush():
     assert shared.reply_cache().count() == 0
 
 
+def test_a_retry_after_another_reply_flushed_the_text_is_not_sent_again():
+    """The duplicate the operator observed: flush carried the text, retry repeats it.
+
+    The first send fails and caches the text. A later, different reply triggers
+    the flush, which delivers the cached text and empties the cache. The retry
+    of the original text then sees an empty cache; without the flushed record
+    it would send the same text a second time.
+    """
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    recorder = Recorder(failures=1)
+
+    with pytest.raises(RuntimeError):
+        _run(reply_cache.deliver_or_cache(shared, recorder, "user-a", "answer"))
+
+    _run(reply_cache.deliver_or_cache(shared, recorder, "user-a", "other"))
+
+    assert recorder.calls == [
+        ("user-a", "answer"),
+        ("user-a", "answer"),
+        ("user-a", "other"),
+    ]
+    assert shared.reply_cache().count() == 0
+
+    _run(reply_cache.deliver_or_cache(shared, recorder, "user-a", "answer"))
+
+    assert recorder.calls == [
+        ("user-a", "answer"),
+        ("user-a", "answer"),
+        ("user-a", "other"),
+    ]
+
+
 def test_config_reads_the_bound_and_defaults_to_100(monkeypatch):
     monkeypatch.delenv("TOPSAILAI_WEIXIN_FAILED_REPLY_MAX", raising=False)
     assert config.load_config().failed_reply_max == 100
@@ -295,6 +328,156 @@ def test_a_hint_message_does_not_evict_a_cached_body_message():
     assert cache.entries() == [("user-a", "the real answer")]
     assert cache.dropped() == 0
 
+
+
+def test_a_reply_arriving_while_the_flush_sends_the_same_text_is_not_sent_again():
+    """A reply that arrives mid-flush must not duplicate the text in flight.
+
+    The flush claims the entry before its send, so the concurrent caller sees
+    the text in flight and sends nothing. Without the claim both callers send
+    the same text.
+    """
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.reply_cache().add("user-a", "T")
+    calls = []
+    gate = asyncio.Event()
+
+    async def slow_send(user_id: str, text: str) -> None:
+        calls.append((user_id, text))
+        await gate.wait()
+
+    async def scenario():
+        flush = asyncio.create_task(
+            reply_cache.flush_pending_replies(
+                shared.reply_cache(), slow_send, lambda user_id: True
+            )
+        )
+        await asyncio.sleep(0)
+        concurrent = asyncio.create_task(
+            reply_cache.deliver_or_cache(shared, slow_send, "user-a", "T")
+        )
+        await asyncio.sleep(0)
+        gate.set()
+        await asyncio.gather(flush, concurrent)
+
+    _run(scenario())
+
+    assert calls == [("user-a", "T")]
+    assert shared.reply_cache().count() == 0
+
+
+def test_two_concurrent_callers_send_the_same_text_once():
+    """Two callers with an empty cache must not both send the same text.
+
+    The bridge serves one asyncio task per connection, so two requests can
+    arrive at once. The claim is taken before the send, so only the first
+    caller sends.
+    """
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    calls = []
+    gate = asyncio.Event()
+
+    async def slow_send(user_id: str, text: str) -> None:
+        calls.append((user_id, text))
+        await gate.wait()
+
+    async def scenario():
+        first = asyncio.create_task(
+            reply_cache.deliver_or_cache(shared, slow_send, "user-a", "T")
+        )
+        second = asyncio.create_task(
+            reply_cache.deliver_or_cache(shared, slow_send, "user-a", "T")
+        )
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        gate.set()
+        await asyncio.gather(first, second)
+
+    _run(scenario())
+
+    assert calls == [("user-a", "T")]
+
+
+def test_a_flush_does_not_resend_an_entry_a_concurrent_caller_delivered():
+    """The flush must re-check its snapshot before sending a later entry.
+
+    The flush snapshots the cache once, then awaits each send. A concurrent
+    caller can deliver and remove a later entry while the flush is sending an
+    earlier one; sending it from the stale snapshot would duplicate it.
+    """
+    shared = state.ListenerState()
+    shared.remember_context("user-a", "ctx-1")
+    shared.reply_cache().add("user-a", "T1")
+    shared.reply_cache().add("user-a", "T2")
+    calls = []
+    gate = asyncio.Event()
+
+    async def slow_send(user_id: str, text: str) -> None:
+        calls.append((user_id, text))
+        if text == "T1":
+            await gate.wait()
+
+    async def scenario():
+        flush = asyncio.create_task(
+            reply_cache.flush_pending_replies(
+                shared.reply_cache(), slow_send, lambda user_id: True
+            )
+        )
+        await asyncio.sleep(0)
+        concurrent = asyncio.create_task(
+            reply_cache.deliver_or_cache(shared, slow_send, "user-a", "T2")
+        )
+        await asyncio.sleep(0)
+        gate.set()
+        await asyncio.gather(flush, concurrent)
+
+    _run(scenario())
+
+    assert calls == [("user-a", "T1"), ("user-a", "T2")]
+
+
+def test_the_flushed_record_expires_after_the_window():
+    """A text may be sent again once the dedupe window has passed.
+
+    The record is a short-lived duplicate guard, not a permanent block: the
+    operator may legitimately ask for the same answer again later.
+    """
+    now = [0.0]
+    cache = reply_cache.ReplyCache(dedupe_window_s=10.0, clock=lambda: now[0])
+    cache.note_flushed("user-a", "T")
+    assert cache.was_flushed("user-a", "T") is True
+
+    now[0] = 11.0
+    assert cache.was_flushed("user-a", "T") is False
+
+
+def test_a_zero_window_disables_the_flushed_record():
+    """A zero window restores the post-flush duplicate on purpose."""
+    cache = reply_cache.ReplyCache(dedupe_window_s=0.0)
+    cache.note_flushed("user-a", "T")
+    assert cache.was_flushed("user-a", "T") is False
+
+
+def test_the_flushed_record_is_bounded():
+    """A burst of distinct texts cannot grow the flushed record without limit."""
+    cache = reply_cache.ReplyCache(dedupe_window_s=300.0)
+    for index in range(reply_cache.MAX_FLUSHED_RECORDS + 5):
+        cache.note_flushed("user-a", f"m{index}")
+    assert cache.was_flushed("user-a", "m0") is False
+    assert cache.was_flushed("user-a", f"m{reply_cache.MAX_FLUSHED_RECORDS + 4}") is True
+
+
+def test_config_reads_the_dedupe_window_and_defaults_to_300(monkeypatch):
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_REPLY_DEDUPE_WINDOW_S", raising=False)
+    assert config.load_config().reply_dedupe_window_s == 300.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_REPLY_DEDUPE_WINDOW_S", "0")
+    assert config.load_config().reply_dedupe_window_s == 0.0
+
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_REPLY_DEDUPE_WINDOW_S", "not-a-number")
+    assert config.load_config().reply_dedupe_window_s == 300.0
 
 async def _request(socket_path: str, payload: dict) -> dict:
     import json

@@ -43,6 +43,10 @@ DEFAULT_QUEUE_MAX = 100
 # bounded FIFO and resent once the channel answers again. The bound keeps the
 # buffer small; the oldest entry is dropped when it is exceeded.
 DEFAULT_FAILED_REPLY_MAX = 100
+# Seconds during which a text a flush delivered is not sent again, so a retry
+# that arrives after the flush carried the text does not duplicate it. The
+# default is five minutes; zero disables the record.
+DEFAULT_REPLY_DEDUPE_WINDOW_S = 300.0
 DEFAULT_PROGRESS_ENABLED = True
 # The two per-message receipts (received / delivered) are sent at most once per
 # conversation inside this window, so a burst of messages from the operator does
@@ -166,6 +170,10 @@ class ListenerConfig:
     # Bound of the failed-reply cache: replies that a transient send failure
     # would otherwise lose are kept here and resent once the channel recovers.
     failed_reply_max: int = DEFAULT_FAILED_REPLY_MAX
+    # Seconds during which a text a flush delivered is not sent again, so a
+    # retry that arrives after the flush carried the text does not duplicate
+    # it. Zero disables the record.
+    reply_dedupe_window_s: float = DEFAULT_REPLY_DEDUPE_WINDOW_S
     progress_enabled: bool = DEFAULT_PROGRESS_ENABLED
     # Seconds during which a receipt already sent to a conversation is not sent
     # again. Zero disables the throttle, so every receipt is sent as before.
@@ -579,6 +587,10 @@ def load_config() -> ListenerConfig:
         queue_max=_read_int("TOPSAILAI_WEIXIN_QUEUE_MAX", DEFAULT_QUEUE_MAX),
         failed_reply_max=_read_int(
             "TOPSAILAI_WEIXIN_FAILED_REPLY_MAX", DEFAULT_FAILED_REPLY_MAX
+        ),
+        reply_dedupe_window_s=_read_non_negative_float(
+            "TOPSAILAI_WEIXIN_REPLY_DEDUPE_WINDOW_S",
+            DEFAULT_REPLY_DEDUPE_WINDOW_S,
         ),
         progress_enabled=_read_bool(
             "TOPSAILAI_WEIXIN_PROGRESS", DEFAULT_PROGRESS_ENABLED

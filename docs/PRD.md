@@ -153,6 +153,11 @@ Must have.
 - Given the next reply attempt arrives, then the cached replies are retried first, oldest first, before the new reply is sent, and each is removed once delivered; a send failure stops the flush, so a newer reply never overtakes an older one.
 - Given the cache is full, then the oldest cached reply is dropped to make room for the new one, and the bound is configurable with a default of 100 entries.
 - Given a cached reply is delivered by a retry of the same text, then the flush does not send it a second time.
+- Given a reply arrives while a flush is sending the same text, then the reply is not sent a second time, because the text is claimed before it is sent and released afterwards.
+- Given two callers send the same text at once, then it is delivered once, because the claim is taken atomically before the send.
+- Given a flush delivered a text and a retry of that text arrives within the dedupe window, then the retry is not sent again; the window is configurable with a default of 300 seconds, and `0` disables the record.
+- Given the flushed record is full, then the oldest recorded text is dropped, keeping the most recent 200.
+- Given the server accepted a send but the receipt was lost, then the text stays at-least-once, because the failure is indistinguishable from a rejected send.
 - Given a hint or notification message fails to send, then it is not cached, because a status line, a tool-call notice, a summary notice, or an input-needed notice reports a stage rather than an answer; only body content is cached.
 - Given an allowlisted sender sends a message whose first non-whitespace character is `/`, when the listener handles it, then the message is dispatched as a command and is never delivered to the agent.
 - Given a non-allowlisted sender sends a `/` command, then the message is dropped before dispatch and no cluster subprocess runs.
