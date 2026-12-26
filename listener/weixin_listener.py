@@ -945,6 +945,11 @@ class Listener:
     async def _send_text(self, user_id: str, text: str) -> None:
         """Send text to one conversation using its cached context token.
 
+        The message is recorded for the recent-message read only after the
+        adapter accepted it, so a refused or failed send never appears on the
+        web page. Every outbound text path goes through here, including the
+        bridge's own sends, so this is the single place that records them.
+
         Args:
             user_id (str): The WeChat user id.
             text (str): The message text.
@@ -960,6 +965,14 @@ class Listener:
                 f"no context token for {user_id}; that user must message the bot first"
             )
         await self._adapter.send_text(user_id, context_token, text)
+        self._state.add_outbound(
+            RecentMessage(
+                user_id=user_id,
+                text=text,
+                kind="text",
+                timestamp_ms=_now_ms(),
+            )
+        )
 
     def _require_wechat_connection(self) -> None:
         """Refuse an outbound send while the connect marker is present.
@@ -984,7 +997,13 @@ class Listener:
         kind: str,
         fallback_as_file: bool,
     ) -> None:
-        """Send one validated local media file with the cached context token."""
+        """Send one validated local media file with the cached context token.
+
+        The record is written after the adapter accepted the file, so a refused
+        or failed send never appears on the web page. The text is the same
+        placeholder an inbound media message carries, so the page renders both
+        directions the same way.
+        """
         self._require_wechat_connection()
         context_token = self._state.context_token_for(user_id)
         if not context_token:
@@ -997,6 +1016,7 @@ class Listener:
             await self._adapter.send_voice_as_file(
                 user_id, context_token, media_path
             )
+            self._record_outbound_media(user_id, kind)
             return
         senders = {
             "image": self._adapter.send_image,
@@ -1014,6 +1034,23 @@ class Listener:
             if not fallback_as_file or kind == "file":
                 raise
             await self._adapter.send_file(user_id, context_token, media_path)
+        self._record_outbound_media(user_id, kind)
+
+    def _record_outbound_media(self, user_id: str, kind: str) -> None:
+        """Keep one sent media message for the recent-message read.
+
+        Args:
+            user_id (str): The WeChat user the file was sent to.
+            kind (str): The media kind that was sent.
+        """
+        self._state.add_outbound(
+            RecentMessage(
+                user_id=user_id,
+                text=f"[{kind} message]",
+                kind=kind,
+                timestamp_ms=_now_ms(),
+            )
+        )
 
     async def _sleep(self, seconds: float) -> None:
         """Sleep, but wake immediately when a stop is requested.

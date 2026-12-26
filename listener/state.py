@@ -9,8 +9,14 @@ cursor, and the per-conversation context tokens. This module holds the parts
 that the bridge server reads and writes, so the poll loop and the bridge share
 one consistent view without touching each other's internals.
 
-The recent-message buffer is bounded. WeChat traffic is unbounded, so an
+The recent-message buffers are bounded. WeChat traffic is unbounded, so an
 unbounded list would grow until the process is killed.
+
+Both directions are kept, in two separate buffers. Inbound messages are what
+the agent tool reads to learn who is talking to the bot; outbound messages are
+what the bridge sent to WeChat, which the web channel shows so the page mirrors
+the whole conversation. They are separate because a shared bound would let a
+burst of progress notices evict the inbound messages the tool needs.
 '''
 
 import threading
@@ -23,28 +29,48 @@ from reply_cache import ReplyCache
 MAX_RECENT_MESSAGES = 200
 MAX_CONTEXT_TOKENS = 200
 
+# Direction labels carried by a message record. `in` is a message the listener
+# received from WeChat; `out` is one the bridge sent to WeChat.
+DIRECTION_IN = "in"
+DIRECTION_OUT = "out"
+
 
 @dataclass
 class RecentMessage:
-    """One inbound message kept for the weixin_tool-recent tool."""
+    """One message kept for the recent-message read."""
 
     user_id: str
     text: str
     kind: str
     timestamp_ms: int
+    direction: str = DIRECTION_IN
+    # Arrival order assigned by ListenerState when the message is kept. The
+    # two directions carry timestamps from different clocks, so this counter is
+    # what orders the merged view.
+    seq: int = 0
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self, with_direction: bool = False) -> dict[str, Any]:
         """Return the JSON-ready form consumed by the tool.
+
+        The direction is opt-in: the inbound-only read keeps its documented
+        shape, so a caller that never asked for the outbound half sees no new
+        key.
+
+        Args:
+            with_direction (bool): Whether to include the direction label.
 
         Returns:
             dict[str, Any]: The message fields expected by the tool module.
         """
-        return {
+        payload = {
             "user_id": self.user_id,
             "text": self.text,
             "kind": self.kind,
             "timestamp_ms": self.timestamp_ms,
         }
+        if with_direction:
+            payload["direction"] = self.direction
+        return payload
 
 
 @dataclass
@@ -55,9 +81,14 @@ class ListenerState:
     account_id: str = ""
     last_error: str = ""
     _recent: deque = field(default_factory=lambda: deque(maxlen=MAX_RECENT_MESSAGES))
+    _outbound: deque = field(default_factory=lambda: deque(maxlen=MAX_RECENT_MESSAGES))
     _context_tokens: OrderedDict = field(default_factory=OrderedDict)
     _pending_reply: str = ""
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    # Arrival counter shared by both buffers. Inbound timestamps come from the
+    # WeChat server clock and outbound ones from the local clock, so the two
+    # cannot be compared; this counter is what orders the merged view.
+    _recent_seq: int = 0
     # Optional durable sink for the reply tokens. It is None by default so the
     # many existing ListenerState() constructions keep working unchanged, and a
     # store that is present only ever observes writes: the in-memory map stays
@@ -254,20 +285,51 @@ class ListenerState:
             message (RecentMessage): The message to keep.
         """
         with self._lock:
+            self._recent_seq += 1
+            message.seq = self._recent_seq
             self._recent.append(message)
 
-    def recent(self, limit: int) -> list[dict[str, Any]]:
+    def add_outbound(self, message: RecentMessage) -> None:
+        """Append one message the bridge sent to WeChat.
+
+        The record goes to its own bounded buffer, so a burst of outbound
+        notices cannot evict the inbound messages the agent tool reads.
+
+        Args:
+            message (RecentMessage): The message to keep.
+        """
+        with self._lock:
+            self._recent_seq += 1
+            message.seq = self._recent_seq
+            message.direction = DIRECTION_OUT
+            self._outbound.append(message)
+
+    def recent(
+        self, limit: int, include_outbound: bool = False
+    ) -> list[dict[str, Any]]:
         """Return the newest messages, oldest first.
 
         Args:
             limit (int): Maximum number of messages to return.
+            include_outbound (bool): Whether to merge the outbound buffer into
+                the result and label each message with its direction.
 
         Returns:
             list[dict[str, Any]]: The selected messages in JSON-ready form.
         """
+        if limit <= 0:
+            return []
         with self._lock:
-            selected = list(self._recent)[-limit:] if limit > 0 else []
-        return [message.as_dict() for message in selected]
+            if include_outbound:
+                merged = list(self._recent) + list(self._outbound)
+                merged.sort(key=lambda message: message.seq)
+                selected = merged[-limit:]
+            else:
+                selected = list(self._recent)[-limit:]
+        return [
+            message.as_dict(with_direction=include_outbound)
+            for message in selected
+        ]
 
     def set_logged_in(self, account_id: str) -> None:
         """Record a successful login and clear the previous error.

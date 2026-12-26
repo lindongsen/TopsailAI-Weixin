@@ -93,12 +93,18 @@ def status(config):
     return _call(config, {"action": "status"})
 
 
-def recent(config, limit):
-    """Read the newest inbound messages the bridge has observed.
+def recent(config, limit, include_outbound=True):
+    """Read the newest messages the bridge has observed.
+
+    The web channel mirrors the whole conversation, so it asks for both
+    directions: the messages received from WeChat and the ones sent to it. The
+    bridge labels each message with its direction when the outbound half is
+    requested.
 
     Args:
         config (web_config.WebConfig): Resolved web channel configuration.
         limit (int): How many messages to ask for, 1 to 50.
+        include_outbound (bool): Whether to merge the outbound messages in.
 
     Returns:
         list[dict]: The messages, oldest first.
@@ -107,7 +113,14 @@ def recent(config, limit):
         BridgeError: When the bridge is unreachable or refuses the request.
     """
     bounded = max(1, min(int(limit), MAX_RECENT_LIMIT))
-    reply = _call(config, {"action": "recent", "limit": bounded})
+    reply = _call(
+        config,
+        {
+            "action": "recent",
+            "limit": bounded,
+            "include_outbound": bool(include_outbound),
+        },
+    )
     if not reply.get("ok"):
         raise BridgeError(
             "error: " + (reply.get("error") or "unknown bridge error")

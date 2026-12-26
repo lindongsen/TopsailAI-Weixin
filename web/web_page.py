@@ -8,10 +8,11 @@ The page is one self-contained document with no external asset: the channel has
 no login and no build step, so a page that fetched a script or a stylesheet from
 another origin would add a dependency and a leak for nothing.
 
-The page carries no user identity. It shows the messages the bridge has received
-from WeChat and one text box that sends a message back, and it never names a
-user id, because the channel has no user concept: the recipient is the single
-configured operator, resolved by the server.
+The page carries no user identity. It shows the conversation the way WeChat
+shows it, both the messages received from WeChat and the ones sent to it, plus
+one text box that sends a message back. It never names a user id, because the
+channel has no user concept: the recipient is the single configured operator,
+resolved by the server.
 
 Text is written with `textContent`, never `innerHTML`, so a message body cannot
 inject markup into the page. There is no Markdown renderer, which is a stated
@@ -59,6 +60,10 @@ PAGE_HTML = """<!DOCTYPE html>
     background: #8881;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .message.outbound {
+    align-self: flex-end;
+    background: #3b82f633;
   }
   .message .meta {
     display: block;
@@ -126,11 +131,13 @@ PAGE_HTML = """<!DOCTYPE html>
       return;
     }
     messages.forEach(function (message) {
+      var outbound = message.direction === "out";
       var item = document.createElement("div");
-      item.className = "message";
+      item.className = outbound ? "message outbound" : "message";
       var meta = document.createElement("span");
       meta.className = "meta";
-      meta.textContent = formatTime(message.timestamp_ms) +
+      meta.textContent = (outbound ? "sent · " : "received · ") +
+        formatTime(message.timestamp_ms) +
         (message.kind && message.kind !== "text" ? " · " + message.kind : "");
       var body = document.createElement("span");
       body.textContent = message.text || "";

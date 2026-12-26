@@ -270,6 +270,7 @@ def test_messages_endpoint_shows_inbound_text_without_user_id(channel):
                     "text": "hello from wechat",
                     "kind": "text",
                     "timestamp_ms": 1700000000000,
+                    "direction": "in",
                 }
             ],
         },
@@ -282,8 +283,72 @@ def test_messages_endpoint_shows_inbound_text_without_user_id(channel):
     assert payload["ok"] is True
     assert payload["logged_in"] is True
     assert payload["messages"] == [
-        {"text": "hello from wechat", "kind": "text", "timestamp_ms": 1700000000000}
+        {
+            "text": "hello from wechat",
+            "kind": "text",
+            "timestamp_ms": 1700000000000,
+            "direction": "in",
+        }
     ]
+    assert "user_id" not in body
+    assert "operator@im.wechat" not in body
+
+
+def test_messages_endpoint_asks_the_bridge_for_both_directions(channel):
+    """The channel must request the outbound half, or the page shows one side."""
+    channel.bridge.bridge.reply_for(
+        "status", {"ok": True, "logged_in": True, "account_id": "bot"}
+    )
+    channel.bridge.bridge.reply_for("recent", {"ok": True, "messages": []})
+
+    channel.get("/api/messages")
+
+    recent_requests = [
+        request
+        for request in channel.bridge.bridge.requests
+        if request.get("action") == "recent"
+    ]
+    assert recent_requests
+    assert recent_requests[0].get("include_outbound") is True
+
+
+def test_messages_endpoint_shows_an_outbound_reply_beside_the_inbound_one(channel):
+    """A message sent to WeChat must appear on the page, labelled as sent."""
+    channel.bridge.bridge.reply_for(
+        "status", {"ok": True, "logged_in": True, "account_id": "bot"}
+    )
+    channel.bridge.bridge.reply_for(
+        "recent",
+        {
+            "ok": True,
+            "messages": [
+                {
+                    "user_id": "operator@im.wechat",
+                    "text": "hello from wechat",
+                    "kind": "text",
+                    "timestamp_ms": 1700000000000,
+                    "direction": "in",
+                },
+                {
+                    "user_id": "operator@im.wechat",
+                    "text": "the agent's answer",
+                    "kind": "text",
+                    "timestamp_ms": 1700000001000,
+                    "direction": "out",
+                },
+            ],
+        },
+    )
+
+    status, body = channel.get("/api/messages")
+
+    payload = json.loads(body)
+    assert status == 200
+    assert [message["text"] for message in payload["messages"]] == [
+        "hello from wechat",
+        "the agent's answer",
+    ]
+    assert [message["direction"] for message in payload["messages"]] == ["in", "out"]
     assert "user_id" not in body
     assert "operator@im.wechat" not in body
 

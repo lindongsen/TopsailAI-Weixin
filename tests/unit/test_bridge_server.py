@@ -2612,3 +2612,62 @@ def test_send_media_now_without_media_transport_is_an_error(tmp_path):
     )
     assert reply["ok"] is False
     assert "not configured" in reply["error"]
+
+
+def test_recent_include_outbound_returns_both_directions(tmp_path):
+    """The opt-in read must merge the outbound half and label each message."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    shared.add_recent(state.RecentMessage("user-a", "hi", "text", 1))
+    shared.add_outbound(state.RecentMessage("user-a", "hello", "text", 2))
+    server = bridge_server.BridgeServer(socket_path, shared, Recorder())
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "recent", "limit": 5, "include_outbound": True},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is True
+    assert reply["messages"] == [
+        {
+            "user_id": "user-a",
+            "text": "hi",
+            "kind": "text",
+            "timestamp_ms": 1,
+            "direction": "in",
+        },
+        {
+            "user_id": "user-a",
+            "text": "hello",
+            "kind": "text",
+            "timestamp_ms": 2,
+            "direction": "out",
+        },
+    ]
+
+
+def test_recent_rejects_a_non_boolean_include_outbound(tmp_path):
+    """A malformed flag must be refused, not read as truthy."""
+    socket_path = str(tmp_path / "bridge.sock")
+    shared = state.ListenerState()
+    server = bridge_server.BridgeServer(socket_path, shared, Recorder())
+
+    async def scenario():
+        await server.start()
+        try:
+            return await _request(
+                socket_path,
+                {"action": "recent", "limit": 5, "include_outbound": "yes"},
+            )
+        finally:
+            await server.stop()
+
+    reply = _run(scenario())
+    assert reply["ok"] is False
+    assert "include_outbound" in reply["error"]

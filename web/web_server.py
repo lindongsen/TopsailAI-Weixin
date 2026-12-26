@@ -4,12 +4,13 @@ Email: lin_dongsen@126.com
 Created: 2026-12-26
 Purpose: Serve the local web channel that mirrors the WeChat conversation.
 
-The channel is a bridge client, not a second listener. It reads the messages the
-bridge has received from WeChat through the existing `recent` action, and it
-sends a message by feeding it through the listener's own inbound intake
-(`inject_inbound`) and mirroring it to the configured WeChat conversation
-(`send`). It never owns the bot token, never polls WeChat, and never reads the
-listener's state files.
+The channel is a bridge client, not a second listener. It reads the conversation
+through the existing `recent` action, asking for both directions so the page
+mirrors what WeChat shows: the messages received from WeChat and the ones the
+bridge sent to it. It sends a message by feeding it through the listener's own
+inbound intake (`inject_inbound`) and mirroring it to the configured WeChat
+conversation (`send`). It never owns the bot token, never polls WeChat, and
+never reads the listener's state files.
 
 There is no user identity: no login, no account, no user id in the page or in
 its API. The single recipient is the configured operator, resolved by the
@@ -51,8 +52,9 @@ SEND_HEADER = "X-Requested-With"
 SEND_HEADER_VALUE = "topsailai-weixin-web"
 # The fields the page is allowed to see. `user_id` is deliberately absent: the
 # channel has no user concept, and the page must not disclose who is talking to
-# the bot.
-VISIBLE_FIELDS = ("text", "kind", "timestamp_ms")
+# the bot. `direction` is what tells an inbound message from one the bridge sent
+# to WeChat, so the page can show both sides of the conversation.
+VISIBLE_FIELDS = ("text", "kind", "timestamp_ms", "direction")
 
 
 def _visible(message):
@@ -79,7 +81,7 @@ class WebChannel:
         self._config = config
 
     def messages(self):
-        """Read the newest inbound messages and the bridge login state.
+        """Read the newest messages in both directions and the login state.
 
         Returns:
             dict: `ok`, `messages`, `logged_in`, and `error` when the bridge

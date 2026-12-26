@@ -881,7 +881,12 @@ class BridgeServer:
         return {"ok": True, "injected": True}
 
     def _action_recent(self, request: dict[str, Any]) -> dict[str, Any]:
-        """Return the newest inbound messages.
+        """Return the newest messages.
+
+        The read is inbound-only by default. `include_outbound` merges the
+        messages the bridge sent to WeChat into the same time-ordered list and
+        labels every message with its direction, which is what the web channel
+        asks for so the page mirrors the whole conversation.
 
         Args:
             request (dict[str, Any]): The decoded request.
@@ -894,8 +899,17 @@ class BridgeServer:
             return {"ok": False, "error": "parameter 'limit' must be an integer"}
         if limit < 1 or limit > 50:
             return {"ok": False, "error": "parameter 'limit' must be between 1 and 50"}
+        include_outbound = request.get("include_outbound", False)
+        if not isinstance(include_outbound, bool):
+            return {
+                "ok": False,
+                "error": "parameter 'include_outbound' must be a boolean",
+            }
 
-        return {"ok": True, "messages": self._state.recent(limit)}
+        return {
+            "ok": True,
+            "messages": self._state.recent(limit, include_outbound),
+        }
 
     def _action_status(self) -> dict[str, Any]:
         """Return the current login state.

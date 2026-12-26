@@ -196,3 +196,65 @@ def test_restore_pending_reply_ignores_empty_user():
 
     assert shared.peek_pending_reply() == ""
     assert shared.snapshot()["has_pending_reply"] is False
+
+
+def test_recent_default_stays_inbound_only():
+    """The documented inbound read must keep its shape and its contents."""
+    shared = state.ListenerState()
+    shared.add_recent(state.RecentMessage("user-a", "in-1", "text", 1))
+    shared.add_outbound(state.RecentMessage("user-a", "out-1", "text", 2))
+
+    messages = shared.recent(10)
+
+    assert messages == [
+        {"user_id": "user-a", "text": "in-1", "kind": "text", "timestamp_ms": 1}
+    ]
+
+
+def test_recent_with_outbound_merges_both_directions_in_arrival_order():
+    """Both directions must come back in one list, labelled, oldest first."""
+    shared = state.ListenerState()
+    shared.add_recent(state.RecentMessage("user-a", "in-1", "text", 1))
+    shared.add_outbound(state.RecentMessage("user-a", "out-1", "text", 2))
+    shared.add_recent(state.RecentMessage("user-a", "in-2", "text", 3))
+
+    messages = shared.recent(10, include_outbound=True)
+
+    assert [m["text"] for m in messages] == ["in-1", "out-1", "in-2"]
+    assert [m["direction"] for m in messages] == ["in", "out", "in"]
+
+
+def test_recent_with_outbound_orders_by_arrival_not_by_timestamp():
+    """The two clocks differ, so arrival order decides the merged order."""
+    shared = state.ListenerState()
+    shared.add_recent(state.RecentMessage("user-a", "in-1", "text", 9_000))
+    shared.add_outbound(state.RecentMessage("user-a", "out-1", "text", 1))
+
+    messages = shared.recent(10, include_outbound=True)
+
+    assert [m["text"] for m in messages] == ["in-1", "out-1"]
+
+
+def test_outbound_buffer_is_bounded_and_does_not_evict_inbound():
+    """A burst of outbound notices must not push inbound messages out."""
+    shared = state.ListenerState()
+    shared.add_recent(state.RecentMessage("user-a", "in-1", "text", 1))
+    for index in range(state.MAX_RECENT_MESSAGES + 50):
+        shared.add_outbound(
+            state.RecentMessage("user-a", f"out-{index}", "text", index)
+        )
+
+    inbound = shared.recent(10)
+    assert [m["text"] for m in inbound] == ["in-1"]
+
+    merged = shared.recent(state.MAX_RECENT_MESSAGES, include_outbound=True)
+    assert len(merged) == state.MAX_RECENT_MESSAGES
+    assert merged[-1]["text"] == f"out-{state.MAX_RECENT_MESSAGES + 49}"
+
+
+def test_recent_with_outbound_zero_limit_returns_nothing():
+    """A zero limit must return nothing in either mode."""
+    shared = state.ListenerState()
+    shared.add_outbound(state.RecentMessage("user-a", "out-1", "text", 1))
+
+    assert shared.recent(0, include_outbound=True) == []
