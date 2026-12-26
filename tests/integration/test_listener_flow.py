@@ -675,3 +675,98 @@ def test_two_messages_in_a_row_send_the_receipts_once(tmp_path):
             await runner.cleanup()
 
     asyncio.run(scenario())
+async def _bridge_status(socket_path: str) -> dict:
+    """Ask the bridge for its current login state.
+
+    Args:
+        socket_path (str): The bridge socket path.
+
+    Returns:
+        dict: The decoded status reply.
+    """
+    reader, writer = await asyncio.open_unix_connection(socket_path)
+    try:
+        writer.write(json.dumps({"action": "status"}).encode() + b"\n")
+        await writer.drain()
+        raw = await reader.readline()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    return json.loads(raw.decode("utf-8"))
+
+
+def test_connect_marker_keeps_the_bridge_without_logging_in(tmp_path):
+    """With the marker present the listener serves the bridge but never WeChat.
+
+    This is the agent-facing half of the bridge on a host that must not talk to
+    WeChat: no login, no poll, the bridge socket still answers, and an outbound
+    send is refused with the marker reason instead of the missing-token error.
+    """
+    fake = FakeIlink()
+    fifo_path = str(tmp_path / "sess.999.session.pipe")
+    os.mkfifo(fifo_path)
+    resolved = listener_config.ListenerConfig(
+        state_dir=str(tmp_path),
+        socket_path=str(tmp_path / "bridge.sock"),
+        token_path=str(tmp_path / "credentials.json"),
+        pipe_wait_s=3.0,
+        log_path=str(tmp_path / "listener.log"),
+        log_max_bytes=1024 * 1024,
+        log_backups=2,
+        allowed_users=(),
+        base_url="",
+    )
+
+    from rotating_log import RotatingLog
+
+    log = RotatingLog(resolved.log_path, resolved.log_max_bytes, resolved.log_backups)
+
+    # The marker file is the whole decision: its presence closes the gate.
+    marker = resolved.resolved_connect_marker_path
+    with open(marker, "w", encoding="utf-8"):
+        pass
+
+    async def scenario():
+        runner = web.AppRunner(_build_app(fake))
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        base_url = f"http://127.0.0.1:{port}"
+
+        _write_credentials(resolved.token_path, base_url)
+        resolved.base_url = base_url
+
+        supervisor = _fifo_agent(fifo_path, 999)
+        listener = Listener(resolved, log, supervisor)
+        task = asyncio.create_task(listener.run())
+
+        try:
+            # Give run() time to reach the gate and settle into _stay_disconnected.
+            await asyncio.sleep(0.4)
+            assert fake.polls == 0, "the listener polled WeChat despite the marker"
+            assert fake.sent == [], "the listener sent to WeChat despite the marker"
+
+            status = await _bridge_status(resolved.socket_path)
+            assert status["ok"] is True
+            assert status["logged_in"] is False
+
+            # Cache a context token so the bridge passes its token check and the
+            # send reaches the listener, where the connect gate must refuse it.
+            listener._state.remember_context(HUMAN_USER_ID, "ctx-human")
+            reply = await _bridge_send(
+                resolved.socket_path, HUMAN_USER_ID, "reply from agent"
+            )
+            assert reply["ok"] is False
+            assert "connect marker" in reply["error"]
+            assert fake.sent == []
+        finally:
+            listener.request_stop()
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+            await runner.cleanup()
+
+    asyncio.run(scenario())

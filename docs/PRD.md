@@ -42,6 +42,8 @@ An accepted text message whose whole content equals one of a configurable list o
 
 A local web channel mirrors the same conversation for an operator sitting at the machine. It is a separate process beside the listener and a client of the bridge socket, so it never owns the bot token, never polls WeChat, and never reads the listener's state files. The page shows the messages the bridge has received from WeChat and lets the operator type one message; that message enters the listener's own inbound intake and is mirrored to the configured WeChat conversation, so the agent keeps one intake path and the two sides stay in step. The channel introduces no user identity: there is no login, no account, and no user id in the page or its API, and the single recipient is the configured operator, resolved from the first entry of the allowlist. An empty allowlist leaves no operator, and the channel then refuses to send instead of guessing a recipient. The injection runs before the mirror, so a message the listener refuses is never mirrored, and a failed mirror is reported as a partial result because the agent did receive the message. Access control is structural rather than a login: the server binds loopback by default, refuses a request whose Host header is not an allowed host name, requires a JSON content type and a custom request header on the send endpoint so a cross-origin page cannot drive it, and bounds the request body. The channel adds no bridge action and reuses the existing ones. Because the bridge exposes only the messages it received from WeChat, the page shows the inbound side; the agent's own replies are not shown.
 
+One marker file decides whether the listener connects to external WeChat at startup. When the marker file exists, the listener skips WeChat login and polling but keeps the bridge socket, the cluster watcher, the delivery worker, and the agent delivery path running, so the same systemd unit can serve as an agent-only service without a second unit and without externalizing any in-memory state. The marker is read once at startup; an unreadable marker is logged and treated as absent, so the gate fails open. The gate is complementary to the failover component: failover decides which host runs the bridge unit, and the marker decides whether that unit talks to WeChat. A marker-closed listener never attempts a WeChat login, because a second QR login would evict the session held by the primary host.
+
 ## Goals
 
 - Start an agent from an accepted WeChat message only when the latest recorded session is publicly confirmed to have no running process.
@@ -64,6 +66,7 @@ A local web channel mirrors the same conversation for an operator sitting at the
 - Refuse an accepted text message that is only one character or one word, and say so, so an accidental send never costs an agent turn.
 - Let the bridge deliver a resident state-change notification channel that survives restarts and does not depend on a terminal session, replacing the interactive `agent-cluster-cli watch -t` command which cannot run unattended.
 - Let an operator at the machine see the WeChat conversation and send a message from a local web page, with no user identity and no second intake path into the agent.
+- Let one marker file decide whether the listener connects to external WeChat at startup, so the same unit can run as an agent-only service without a second systemd unit, while the failover component keeps deciding which host runs the unit.
 
 ## Non-goals
 
@@ -93,6 +96,7 @@ As the WeChat bot owner, I want accepted messages to operate one headless Topsai
 | PRD-M05 | Secure outbound media delivery with default file fallback | In progress | listener and tools |
 | PRD-M06 | Resident cluster state watcher for WeChat notifications | In progress | listener |
 | PRD-M07 | Local web channel mirroring the WeChat conversation | In progress | web |
+| PRD-M08 | Connect marker gate for the WeChat connection | In progress | listener |
 
 ## Priority
 
@@ -261,4 +265,9 @@ Must have.
 - Given a request arrives with a foreign Host header, then it is refused before any data is served.
 - Given a cross-origin page posts to the send endpoint without the JSON content type and the custom request header, then the request is refused.
 - Given the channel runs, then it adds no bridge action and reads no listener state file directly.
-- Contract impact: S-01 defines latest-session exclusivity, inbound content translation and quote diagnostics; S-02 defines the mid-turn reply boundary; S-03 defines the Agent Cluster CLI argv command boundary; S-04 defines the persistent interactive REPL boundary that `/ac` uses; S-09 defines the local web channel boundary.
+- Given the connect marker file exists when the listener starts, then the listener skips WeChat login and polling, keeps the bridge socket, watcher, and agent delivery running, and refuses outbound sends with an explicit marker reason.
+- Given the connect marker file is absent, then the listener connects to WeChat as before.
+- Given the connect marker is unreadable, then the listener logs the problem and connects anyway, because the gate fails open.
+- Given `TOPSAILAI_WEIXIN_CONNECT_MARKER=0`, then the marker file is ignored entirely and the listener always connects.
+- Given the marker is present, then the listener never attempts a WeChat login, because a second QR login would evict the session held by the primary host.
+- Contract impact: S-01 defines latest-session exclusivity, inbound content translation and quote diagnostics; S-02 defines the mid-turn reply boundary; S-03 defines the Agent Cluster CLI argv command boundary; S-04 defines the persistent interactive REPL boundary that `/ac` uses; S-09 defines the local web channel boundary; S-10 defines the connect marker boundary.

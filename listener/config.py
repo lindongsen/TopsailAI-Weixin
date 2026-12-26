@@ -53,6 +53,14 @@ DEFAULT_RECEIPT_WINDOW_S = 300.0
 # lives elsewhere. A bare name would fail under systemd, so the absolute path is
 # the default and the operator can override it.
 DEFAULT_CLUSTER_CLI_PATH = "/opt/agent-cluster/bin/agent-cluster-cli"
+# The connect marker decides whether this listener talks to external WeChat at
+# all. It exists so one host can run the agent-facing half of the bridge — the
+# bridge socket, the inbound intake and the agent delivery — without logging in
+# and polling WeChat, which is what a secondary host under failover control
+# needs. The marker is a file, not a mode: its presence means "do not connect",
+# its absence means "connect", and the switch below turns the whole check off.
+# The default is on, so an existing deployment keeps its current behaviour.
+DEFAULT_CONNECT_MARKER_ENABLED = True
 
 # The resident session-state watcher polls the cluster listing and reports a
 # configured transition through the listener's own delivery path. The Agent
@@ -149,6 +157,12 @@ class ListenerConfig:
     restart_backoff_s: float = DEFAULT_RESTART_BACKOFF_S
     graceful_wait_s: float = DEFAULT_GRACEFUL_WAIT_S
     queue_max: int = DEFAULT_QUEUE_MAX
+    # Whether the connect marker file is consulted at all. Off means the
+    # listener always connects, which is the behaviour before the marker existed.
+    connect_marker_enabled: bool = DEFAULT_CONNECT_MARKER_ENABLED
+    # Path of the connect marker file. Its presence means "do not connect to
+    # external WeChat"; its absence means "connect".
+    connect_marker_path: str = ""
     # Bound of the failed-reply cache: replies that a transient send failure
     # would otherwise lose are kept here and resent once the channel recovers.
     failed_reply_max: int = DEFAULT_FAILED_REPLY_MAX
@@ -235,6 +249,20 @@ class ListenerConfig:
             str: Absolute path of the stop marker file.
         """
         return os.path.join(self.state_dir, "stop.requested")
+
+    @property
+    def resolved_connect_marker_path(self) -> str:
+        """Return the connect marker path, falling back to the state directory.
+
+        The marker is operator data beside the other listener state, so the
+        default lives in the state directory and an explicit path wins.
+
+        Returns:
+            str: Absolute path of the connect marker file.
+        """
+        return self.connect_marker_path or os.path.join(
+            self.state_dir, "connect.enabled"
+        )
 
     @property
     def ac_socket_path(self) -> str:
@@ -488,6 +516,12 @@ def load_config() -> ListenerConfig:
         os.environ.get("TOPSAILAI_WEIXIN_CONTEXT_TOKENS_PATH")
         or os.path.join(state_dir, "context.tokens.json")
     )
+    # The connect marker is operator data beside the other listener state, so
+    # its default lives in the state directory and an explicit path wins.
+    connect_marker_path = (
+        os.environ.get("TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH")
+        or os.path.join(state_dir, "connect.enabled")
+    )
     # `/ac` runs a command by name, not by path: the operator asked for the
     # default `topsailai2` to work without configuring a path. The name is
     # resolved to an absolute path at use time, so a missing command is reported
@@ -618,6 +652,10 @@ def load_config() -> ListenerConfig:
         ac_history_limit=_read_int(
             "TOPSAILAI_WEIXIN_AC_HISTORY_LIMIT", DEFAULT_AC_HISTORY_LIMIT
         ),
+        connect_marker_enabled=_read_bool(
+            "TOPSAILAI_WEIXIN_CONNECT_MARKER", DEFAULT_CONNECT_MARKER_ENABLED
+        ),
+        connect_marker_path=connect_marker_path,
         watcher_enabled=_read_bool(
             "TOPSAILAI_WEIXIN_WATCHER_ENABLED", DEFAULT_WATCHER_ENABLED
         ),

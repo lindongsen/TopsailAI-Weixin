@@ -50,6 +50,8 @@ instead of using `EnvironmentFile`, because systemd does not expand `${...}`.
 | `TOPSAILAI_WEIXIN_VIDEO_MAX_BYTES` | int | `67108864` | Size cap for one inbound video; a larger payload keeps its placeholder |
 | `TOPSAILAI_WEIXIN_MESSAGE_INDEX_PATH` | path | `<state>/messages.json` | Bounded record of observed message ids used to resolve a quote that carries only a `msg_id` |
 | `TOPSAILAI_WEIXIN_MESSAGE_INDEX_MAX` | int | `200` | Maximum retained message ids in that record; the oldest entry is dropped beyond it |
+| `TOPSAILAI_WEIXIN_CONNECT_MARKER` | bool | `1` | Enable the connect-marker gate: when the marker file exists the listener skips WeChat login and polling at startup but keeps the bridge socket, watcher, and agent delivery running; set to `0` to ignore the marker entirely |
+| `TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH` | path | `<state>/connect.enabled` | The marker file. Present means do not connect to WeChat; absent means connect; unreadable is logged and treated as absent. Read once at startup, so changing it requires a restart |
 
 ## Web channel settings
 

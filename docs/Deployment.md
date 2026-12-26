@@ -667,6 +667,48 @@ inside it and a Unix socket path is limited to 108 bytes. A long state path make
 the socket bind fail at startup. Keep the state directory short, and prefer the
 default `<project>/.state`.
 
+## Running as an agent-only service with the connect marker
+
+One marker file decides whether the listener connects to external WeChat at
+startup. This lets the same systemd unit run as an agent-only service on a host
+that must not touch WeChat, without a second unit and without externalizing any
+in-memory state.
+
+The gate is complementary to the failover component: failover decides which host
+runs the bridge unit, and the marker decides whether that unit talks to WeChat.
+A marker-closed listener never attempts a WeChat login, because a second QR
+login would evict the session held by the primary host.
+
+How it works:
+
+- The marker path is `TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH`, default
+  `<state>/connect.enabled`.
+- File present: the listener skips WeChat login and polling, but keeps the
+  bridge socket, the cluster watcher, the delivery worker, and the agent
+  delivery path running. Outbound sends are refused with an explicit marker
+  reason.
+- File absent: the listener connects to WeChat as before.
+- Unreadable marker: logged and treated as absent, so the gate fails open.
+- The whole gate can be disabled with `TOPSAILAI_WEIXIN_CONNECT_MARKER=0`.
+- The marker is read once at startup; changing it requires a restart.
+
+To close the gate on a host:
+
+```bash
+touch <state>/connect.enabled
+systemctl restart topsailai-weixin.service
+```
+
+To reopen it:
+
+```bash
+rm <state>/connect.enabled
+systemctl restart topsailai-weixin.service
+```
+
+The operator or the failover component owns the marker file; the listener only
+reads it and never writes or deletes it.
+
 ## Populating the secondary workspace
 
 The agent reads its standing instructions from the workspace, not from the

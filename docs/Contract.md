@@ -27,6 +27,7 @@ This document defines the boundary between the WeChat iLink bridge and TopsailAI
 | S-07 | WeChat iLink bridge | Agent Cluster state watcher | Bridge to cluster | WeChat bridge |
 | S-08 | WeChat iLink bridge | Local machine kernel counters | Bridge to local host | WeChat bridge |
 | S-09 | Local web channel | WeChat iLink bridge | Web channel to bridge | WeChat bridge |
+| S-10 | Operator or failover component | WeChat iLink bridge | Marker file to listener | WeChat bridge |
 
 ## S-01 TopsailAI CLI boundary
 
@@ -366,6 +367,20 @@ Ownership: the bridge owns WeChat authentication, the inbound intake, the contex
 
 Forbidden crossings: the web channel MUST NOT own or read the bot token, MUST NOT poll WeChat, MUST NOT read the listener's state files or context-token store directly, MUST NOT import listener internals, and MUST NOT add a second intake path into the agent. Access control is structural rather than a login: the server binds loopback by default, refuses a request whose Host header is not an allowed host name, requires a JSON content type and a custom request header on the send endpoint so a cross-origin page cannot drive it, and bounds the request body.
 
+## S-10 Connect marker boundary
+
+The connect marker is one file that decides whether the listener connects to external WeChat at startup. It is a gate on the same systemd unit, complementary to the failover component: failover decides which host runs the bridge unit (S-06), and the marker decides whether that unit talks to WeChat.
+
+Direction: operator or failover component to listener. The listener is the only reader; it never writes or deletes the marker.
+
+Transport class: a local file existence check. The path is resolved from `TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH`, default `<state_dir>/connect.enabled`, and the whole gate can be disabled with `TOPSAILAI_WEIXIN_CONNECT_MARKER`.
+
+Exchanged semantics: file present means do not connect — the listener skips login and polling, keeps the bridge socket, the cluster watcher, the delivery worker, and the agent delivery path running, and refuses outbound sends with an explicit marker reason; file absent means connect; an unreadable marker is logged and treated as absent, so the gate fails open. The marker is read once at startup; changing it requires a restart.
+
+Ownership: the operator or the failover component owns the marker file. The listener owns reading it, enforcing the gate before any WeChat login, and reporting the marker path in its startup log.
+
+Forbidden crossings: the listener MUST NOT write or delete the marker, and a marker-closed listener MUST NOT attempt a WeChat login, because a second QR login would evict the session held by the primary host.
+
 ## Ownership and invariants
 
 - TopsailAI owns agent lifecycle, session identity, process trees, runtime transport, and control semantics.
@@ -391,3 +406,4 @@ Forbidden crossings: the web channel MUST NOT own or read the bot token, MUST NO
 - No destructive cluster argv command without a bridge-owned, single-use, sender-bound confirmation code. `/ac stop` is not an argv command: its confirmation prompt belongs to the REPL, and the bridge surfaces that prompt without answering it.
 - No Agent Cluster state watcher that uses the interactive `watch -t` command, because it cannot run unattended. The resident watcher MUST poll `agent-cluster-cli list --json` and deliver through the bridge socket.
 - No web channel that owns the bot token, polls WeChat, reads the listener's state files or context-token store directly, imports listener internals, or adds a second intake path into the agent.
+- No WeChat login from a listener whose connect marker is present: the marker gate is checked before any login, and a marker-closed listener MUST NOT attempt a second QR login that would evict the session held by the primary host.

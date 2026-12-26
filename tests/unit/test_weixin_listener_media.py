@@ -6,7 +6,9 @@ Purpose: Verify outbound-media fallback policy at the listener boundary.
 '''
 
 import asyncio
+import tempfile
 
+import config
 from state import ListenerState
 from weixin_adapter import SessionExpired
 from weixin_listener import Listener
@@ -41,12 +43,37 @@ class AdapterRecorder:
 
 
 def _listener(adapter):
-    """Build only the state required by the media policy method."""
+    """Build only the state required by the media policy method.
+
+    The connect gate reads the configuration, so a minimal configuration and a
+    log stub are part of the state this method needs. The marker path points at
+    a file that does not exist, so the gate stays open and the media policy is
+    what these tests exercise.
+    """
     listener = object.__new__(Listener)
     listener._adapter = adapter
     listener._state = ListenerState()
     listener._state.remember_context("user-a", "ctx-a")
+    listener._config = config.ListenerConfig(
+        state_dir=tempfile.gettempdir(),
+        socket_path="/tmp/weixin-media-test.sock",
+        token_path="/tmp/weixin-media-test.json",
+        log_path="/tmp/weixin-media-test.log",
+        log_max_bytes=1024 * 1024,
+        log_backups=2,
+        allowed_users=(),
+        base_url="",
+        connect_marker_path="/tmp/weixin-media-test-connect-marker",
+    )
+    listener._log = _LogStub()
     return listener
+
+
+class _LogStub:
+    """Accept log writes without touching the disk."""
+
+    def write(self, message: str) -> None:
+        """Discard one log line."""
 
 
 def test_image_failure_falls_back_to_unchanged_file_by_default():

@@ -539,3 +539,38 @@ def test_weixin_env_template_declares_the_watcher_recheck_delay():
     assert (
         'TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S="${TOPSAILAI_WEIXIN_WATCHER_RECHECK_DELAY_S:-30}"'
     ) in env_file
+def test_connect_marker_defaults_to_on_and_beside_the_state(monkeypatch, tmp_path):
+    """The marker check is on by default and the marker lives in the state dir."""
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_CONNECT_MARKER", raising=False)
+    monkeypatch.delenv("TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH", raising=False)
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_STATE_DIR", str(tmp_path))
+
+    resolved = config.load_config()
+    assert resolved.connect_marker_enabled is True
+    assert resolved.resolved_connect_marker_path == str(tmp_path / "connect.enabled")
+
+
+def test_connect_marker_switch_and_path_are_configurable(monkeypatch):
+    """An explicit switch and path replace the defaults."""
+    monkeypatch.setenv("TOPSAILAI_WEIXIN_CONNECT_MARKER", "0")
+    monkeypatch.setenv(
+        "TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH", "/tmp/custom/connect.marker"
+    )
+
+    resolved = config.load_config()
+    assert resolved.connect_marker_enabled is False
+    assert resolved.resolved_connect_marker_path == "/tmp/custom/connect.marker"
+
+
+def test_weixin_env_template_declares_the_connect_marker_keys():
+    """The template carries the marker keys with their defaults."""
+    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    env_path = os.path.join(project_dir, "config", "weixin.env")
+    with open(env_path, "r", encoding="utf-8") as handle:
+        env_file = handle.read()
+    assert (
+        'TOPSAILAI_WEIXIN_CONNECT_MARKER="${TOPSAILAI_WEIXIN_CONNECT_MARKER:-1}"'
+    ) in env_file
+    assert (
+        'TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH="${TOPSAILAI_WEIXIN_CONNECT_MARKER_PATH:-${TOPSAILAI_WEIXIN_STATE_DIR}/connect.enabled}"'
+    ) in env_file

@@ -386,12 +386,17 @@ class Listener:
         self._progress.notify(sender, format_stage(event, detail))
 
     async def run(self) -> None:
-        """Take the instance lock, claim the socket, log in, then poll.
+        """Take the instance lock, claim the socket, then log in and poll.
 
         The lock is taken first because the socket file alone cannot prove that
         no listener is running: a socket can be unlinked while its owner keeps
         polling, so a second instance would bind a fresh socket and both would
         compete for the same getupdates cursor.
+
+        The connect marker is read here and only here. A listener that must not
+        talk to WeChat still serves the bridge socket, the inbound intake and the
+        agent delivery, so the agent-facing half keeps working while the
+        WeChat-facing half stays closed.
         """
         lock = InstanceLock(self._config.lock_path)
         lock.acquire()
@@ -410,8 +415,11 @@ class Listener:
                 self._log.write("cluster state watcher disabled by configuration")
             self._worker = asyncio.create_task(self._deliver_forever())
             try:
-                await self._login()
-                await self._poll_forever()
+                if self.connect_enabled():
+                    await self._login()
+                    await self._poll_forever()
+                else:
+                    await self._stay_disconnected()
             finally:
                 await self._stop_worker()
                 await self._watcher.stop()
@@ -421,6 +429,48 @@ class Listener:
         finally:
             lock.release()
             self._log.write("listener stopped")
+
+    def connect_enabled(self) -> bool:
+        """Report whether this run may talk to external WeChat.
+
+        The marker is a file, not a mode: its presence means "do not connect"
+        and its absence means "connect". The switch turns the whole check off,
+        so a deployment that never uses the marker keeps its current behaviour.
+
+        A marker that cannot be read is reported and treated as "connect". A
+        broken file must not silently disable the bot, and the operator can see
+        the reason in the log.
+
+        Returns:
+            bool: True when this run may log in and poll WeChat.
+        """
+        if not self._config.connect_marker_enabled:
+            return True
+        path = self._config.resolved_connect_marker_path
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return True
+        except OSError as error:
+            self._log.write(
+                f"could not read connect marker {path}: {error}; connecting anyway"
+            )
+            return True
+        return False
+
+    async def _stay_disconnected(self) -> None:
+        """Serve the agent-facing half while the WeChat connection stays closed.
+
+        The bridge socket, the inbound intake and the agent delivery are already
+        running, so this only waits for a stop request. Logging in or polling
+        here would evict the primary session and start a second poller, which is
+        exactly what the marker exists to prevent.
+        """
+        self._log.write(
+            f"connect marker {self._config.resolved_connect_marker_path} is present; "
+            "not logging in and not polling WeChat"
+        )
+        await self._stopped.wait()
 
     async def _stop_worker(self) -> None:
         """Cancel the delivery worker and wait for it to finish."""
@@ -897,14 +947,32 @@ class Listener:
             text (str): The message text.
 
         Raises:
-            RuntimeError: When no context token is cached for the conversation.
+            RuntimeError: When the connect marker closed the WeChat connection,
+                or when no context token is cached for the conversation.
         """
+        self._require_wechat_connection()
         context_token = self._state.context_token_for(user_id)
         if not context_token:
             raise RuntimeError(
                 f"no context token for {user_id}; that user must message the bot first"
             )
         await self._adapter.send_text(user_id, context_token, text)
+
+    def _require_wechat_connection(self) -> None:
+        """Refuse an outbound send while the connect marker is present.
+
+        The refusal names the real cause. Without it the caller would see the
+        generic "no context token" error and conclude the conversation was never
+        seen, while the actual reason is that this run never connected to WeChat.
+
+        Raises:
+            RuntimeError: When this run is not allowed to talk to WeChat.
+        """
+        if not self.connect_enabled():
+            raise RuntimeError(
+                "WeChat connection is disabled by the connect marker "
+                f"{self._config.resolved_connect_marker_path}"
+            )
 
     async def _send_media(
         self,
@@ -914,6 +982,7 @@ class Listener:
         fallback_as_file: bool,
     ) -> None:
         """Send one validated local media file with the cached context token."""
+        self._require_wechat_connection()
         context_token = self._state.context_token_for(user_id)
         if not context_token:
             raise RuntimeError(
