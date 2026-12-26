@@ -264,8 +264,12 @@ def test_exit_command_with_surrounding_whitespace_is_enqueued_verbatim(tmp_path)
     assert listener.sent == []
 
 
-def test_bare_slash_is_silently_ignored_before_command_dispatch(tmp_path):
-    """A lone slash is a mistyped special character, not a command."""
+def test_bare_slash_reaches_the_dispatcher_and_gets_its_error(tmp_path):
+    """A lone slash is the command prefix, so the dispatcher answers it.
+
+    The lone-special-character filter must not swallow it: the operator gets the
+    parser's bare-slash error instead of silence, and no agent turn starts.
+    """
 
     listener = _listener(tmp_path)
 
@@ -273,7 +277,12 @@ def test_bare_slash_is_silently_ignored_before_command_dispatch(tmp_path):
 
     assert list(listener._pending) == []
     assert listener._supervisor.delivered == []
-    assert listener.sent == []
+    assert listener.sent == [
+        (
+            SENDER,
+            "A bare `/` is not a command. Send /help to list the commands.",
+        )
+    ]
     assert listener._state.peek_pending_reply() == ""
 
 
@@ -494,8 +503,15 @@ def test_emoji_detection_rejects_an_empty_string():
 def test_single_special_character_predicate_matches_punctuation_and_symbols():
     """Unicode punctuation and symbols are the accidental one-key class."""
 
-    for text in ("/", "、", "。", "#", "+"):
+    for text in ("、", "。", "#", "+"):
         assert is_single_special_character(text) is True, text
+
+
+def test_single_special_character_predicate_excludes_the_slash_prefix():
+    """A lone slash is the command prefix, so the dispatcher owns it."""
+
+    assert is_single_special_character("/") is False
+    assert is_single_special_character(" / ") is False
 
 
 def test_single_special_character_predicate_preserves_deliberate_inputs():

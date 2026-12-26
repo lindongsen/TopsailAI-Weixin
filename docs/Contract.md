@@ -130,14 +130,16 @@ content the operator sent.
   kept.
 - A text message whose trimmed content is exactly one Unicode punctuation or
   symbol character is silently ignored before command dispatch and delivery. This
-  bridge-owned filter prevents a lone `/` or `、` from starting a turn or producing
-  a command error. It creates no reply, receipt, recent-message record, pending
-  marker, queue entry, command action, or agent turn. Emoji are excluded because
-  one emoji can be a deliberate acknowledgement; letters, numbers, CJK ideographs,
-  real commands, and multi-character text are outside the class. The allowlist runs
-  first, so a stranger cannot use the classification as an account-discovery
-  signal. The ignore is logged by sender, length, kind, and classification, never
-  by message text.
+  bridge-owned filter prevents a lone `、` from starting a turn or producing a
+  command error. A lone `/` is excluded on purpose: it is the command prefix, so
+  the dispatcher owns it and answers it with the bare-slash error instead of the
+  bridge silently dropping it. The filter creates no reply, receipt,
+  recent-message record, pending marker, queue entry, command action, or agent
+  turn. Emoji are excluded because one emoji can be a deliberate acknowledgement;
+  letters, numbers, CJK ideographs, real commands, and multi-character text are
+  outside the class. The allowlist runs first, so a stranger cannot use the
+  classification as an account-discovery signal. The ignore is logged by sender,
+  length, kind, and classification, never by message text.
 - Any remaining text message that is only one character or one word is refused
   before it reaches the agent, because an accidental send would otherwise cost a
   full agent turn. A real slash command is answered by the dispatcher before this

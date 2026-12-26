@@ -123,9 +123,11 @@ The watcher is implemented in `listener/cluster_state_watcher.py` and is wired i
 ### Accidental messages are refused before they cost a turn
 
 A message that is exactly one Unicode punctuation or symbol character, such as
-`/` or `、`, is silently ignored before command dispatch. Emoji are excluded, and
-letters, digits, CJK ideographs, real commands, and multi-character messages keep
-their existing handling. Any remaining message that is only one character, or
+`、`, is silently ignored before command dispatch. A lone `/` is excluded on
+purpose: it is the command prefix, so the dispatcher owns it and answers it with
+the bare-slash error. Emoji are excluded, and letters, digits, CJK ideographs,
+real commands, and multi-character messages keep their existing handling. Any
+remaining message that is only one character, or
 one word of a space-delimited language, is refused with a status reply. Control
 tokens, confirmation codes, numeric menu choices, single emoji, and
 multi-character text containing digits or punctuation remain deliverable.
@@ -143,8 +145,9 @@ indistinguishable and silently disabling a guard is the worse mistake.
 ### A mistyped command is never read as prose
 
 An unknown command is refused with an explicit message. A bare slash is not a
-command and is silently ignored by the earlier lone-special-character filter, so
-it neither reaches the dispatcher nor starts an agent turn.
+command either, and the dispatcher answers it with its own bare-slash error; the
+lone-special-character filter excludes `/` so it reaches the dispatcher and never
+starts an agent turn.
 
 Only a leading slash counts. A message that starts with an absolute path is
 therefore treated as a command and refused as unknown; send it with a leading

@@ -684,9 +684,12 @@ class Listener:
             return
 
         # A lone punctuation or symbol is an accidental keystroke, not a command.
-        # This check must precede dispatch so `/` is silently ignored instead of
-        # answered as a malformed command. The allowlist still runs first so a
-        # stranger cannot use the classification as an account-discovery signal.
+        # This check must precede dispatch so a stray `、` is silently ignored
+        # instead of answered as a malformed command. A lone `/` is excluded by
+        # the predicate, because the dispatcher owns the command prefix and
+        # answers a bare `/` with its own error. The allowlist still runs first
+        # so a stranger cannot use the classification as an account-discovery
+        # signal.
         if self._config.short_message_guard and is_single_special_character(
             message.text, message.kind
         ):

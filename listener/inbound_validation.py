@@ -11,10 +11,11 @@ question nobody asked, so the bridge filters it before delivery.
 A single special character has its own narrow rule. After trimming surrounding
 whitespace, one non-alphanumeric Unicode character is ignored silently, except
 for emoji because one emoji can be a deliberate acknowledgement. This catches a
-lone `/` or `、` before command dispatch without swallowing `/exit`, `/cancel`, a
-letter, a digit, or a CJK ideograph. The listener applies this predicate before
-command dispatch; direct parser callers still receive the parser's bare-slash
-error.
+lone `、` before command dispatch without swallowing `/exit`, `/cancel`, a
+letter, a digit, or a CJK ideograph. A lone `/` is excluded on purpose: it is
+the command prefix, so the dispatcher owns it and answers it with the bare-slash
+error instead of the bridge silently dropping it. The listener applies this
+predicate before command dispatch.
 
 The remaining short-message rule refuses a single character or one word of a
 space-delimited language and answers with a marked status line. Chinese has no
@@ -152,18 +153,24 @@ def is_single_special_character(text: str, kind: str = "text") -> bool:
     symbols too, but a single emoji is a deliberate acknowledgement and remains
     accepted.
 
+    A lone `/` is excluded because it is the command prefix: the dispatcher owns
+    every `/`-prefixed message and answers a bare `/` with its own error, so the
+    bridge must not silently drop it here.
+
     Args:
         text (str): The inbound message text.
         kind (str): The message kind reported by the adapter.
 
     Returns:
         bool: True when trimmed plain text is one non-emoji punctuation or
-            symbol character.
+            symbol character other than the slash command prefix.
     """
     if kind != "text" or not isinstance(text, str):
         return False
     stripped = text.strip()
     if len(stripped) != 1 or is_emoji_only(stripped):
+        return False
+    if stripped == SLASH_PREFIX:
         return False
     return unicodedata.category(stripped).startswith(("P", "S"))
 

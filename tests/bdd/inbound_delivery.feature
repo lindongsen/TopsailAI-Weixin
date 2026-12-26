@@ -22,7 +22,6 @@ Feature: Inbound delivery
 
     Examples:
       | text |
-      | /    |
       | 、   |
 
   Scenario: A single CJK ideograph is not silently ignored
