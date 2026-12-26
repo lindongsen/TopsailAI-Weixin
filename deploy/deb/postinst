@@ -13,38 +13,26 @@ set -euo pipefail
 
 INSTALL_DIR="__INSTALL_DIR__"
 STATE_DIR="${INSTALL_DIR}/.state"
+WORKSPACE_DIR="${INSTALL_DIR}/workspace"
 SKILL_NAME="topsailai-weixin"
 
 function log() {
     echo "[topsailai-weixin] $*"
 }
 
-# Resolve the product home the same way the product itself does, so the skill
-# link lands where the loader looks: an explicit TOPSAILAI_HOME wins, then the
-# invoking user's home, then /topsailai as the last fallback. A postinst that
-# guessed a different order would create a link the agent never reads.
-function resolve_home() {
-    if [ -n "${TOPSAILAI_HOME:-}" ]; then
-        printf '%s' "${TOPSAILAI_HOME}"
-        return 0
-    fi
-    if [ -n "${HOME:-}" ]; then
-        printf '%s/.topsailai' "${HOME}"
-        return 0
-    fi
-    printf '%s' '/topsailai'
-}
-
 # The state directory holds credentials.json (0600) and the bridge socket, so it
 # is created private. `install -d` keeps an existing directory's mode untouched.
 install -d -m 0700 "${STATE_DIR}"
-install -d -m 0755 "${INSTALL_DIR}/workspace"
+install -d -m 0755 "${WORKSPACE_DIR}"
 
-# The skill is linked into the user skill directory, so an agent discovers it
-# without being told where the package put it. The directory is the plural
+# The skill is linked into THIS project's own workspace, not into a global
+# skill home: the agent that reads it is the one this bridge launches, and that
+# agent's workspace is ${INSTALL_DIR}/workspace. The link target is the skill
+# folder the package itself installed, so the document stays where the package
+# put it and only the discovery path is a link. The directory is the plural
 # `skills`, which is the name the loader uses; the singular `skill` is only a
 # legacy fallback root.
-SKILL_HOME="$(resolve_home)/skills"
+SKILL_HOME="${WORKSPACE_DIR}/.topsailai/skills"
 install -d -m 0755 "${SKILL_HOME}"
 ln -sfn "${INSTALL_DIR}/skills/${SKILL_NAME}" "${SKILL_HOME}/${SKILL_NAME}"
 log "linked skill ${SKILL_NAME} into ${SKILL_HOME}"

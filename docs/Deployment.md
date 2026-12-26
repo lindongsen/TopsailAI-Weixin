@@ -77,8 +77,9 @@ it, because a project must not hardcode one operator's machine.
 
 The package installs to `/opt/topsailai-weixin` and carries the listener, the
 hooks, the scripts, `uv.lock`, `pyproject.toml`, the unit template, the
-`config/weixin.env` template, `README.md` and `docs/`. It deliberately does not
-carry `.state/`, so no credential and no runtime file is ever published.
+`config/weixin.env` template, `skills/topsailai-weixin/SKILL.md`, `README.md`
+and `docs/`. It deliberately does not carry `.state/`, so no credential and no
+runtime file is ever published.
 
 Two consequences follow from that omission:
 
@@ -94,6 +95,16 @@ Two consequences follow from that omission:
 `config/weixin.env` is declared in `conffiles`, so an operator edit survives an
 upgrade. `postrm` preserves `<state>/` even on purge, so removing the package
 never destroys the bot identity.
+
+The skill document ships inside the package at
+`/opt/topsailai-weixin/skills/topsailai-weixin/SKILL.md`, and `postinst` links
+it into this project's own workspace at
+`/opt/topsailai-weixin/workspace/.topsailai/skills/topsailai-weixin`. The link
+is local to the install tree on purpose: the agent that reads the skill is the
+one this bridge launches, whose workspace is `<install>/workspace`, so no
+global skill home is touched and two hosts never share one skill directory.
+`postrm` removes only that link, leaving a real directory at the same path
+alone.
 
 ### The CLI directory must contain the driver executables
 

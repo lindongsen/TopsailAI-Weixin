@@ -14,8 +14,8 @@ These tests pin three things:
   1. the document exists and carries the frontmatter the loader reads;
   2. every action the bridge dispatches is named in the document, so a new
      action cannot be added without the document mentioning it;
-  3. the package ships the skill and the postinst links it into the resolved
-     skill home.
+  3. the package ships the skill into its own install directory and the postinst
+     links it into the project workspace's `.topsailai/skills`.
 '''
 
 import os
@@ -26,6 +26,7 @@ SKILL_PATH = os.path.join(REPO_ROOT, "skills", "topsailai-weixin", "SKILL.md")
 BRIDGE_SERVER = os.path.join(REPO_ROOT, "listener", "bridge_server.py")
 MAKEFILE = os.path.join(REPO_ROOT, "Makefile")
 POSTINST = os.path.join(REPO_ROOT, "deploy", "deb", "postinst")
+POSTRM = os.path.join(REPO_ROOT, "deploy", "deb", "postrm")
 
 # The three delivery paths the document exists to distinguish.
 DELIVERY_ACTIONS = ["send", "inject_btw", "inject_inbound"]
@@ -85,11 +86,19 @@ def test_package_payload_ships_the_skill():
     assert "$(PAYLOAD_SKILLS)" in payload_line
 
 
-def test_postinst_links_the_skill_into_the_resolved_home():
+def test_postinst_links_the_skill_into_the_project_workspace():
     postinst = _read(POSTINST)
-    assert "resolve_home" in postinst
-    assert "TOPSAILAI_HOME" in postinst
-    assert "/.topsailai" in postinst
-    assert "'/topsailai'" in postinst
-    assert 'SKILL_HOME="$(resolve_home)/skills"' in postinst
+    assert 'WORKSPACE_DIR="${INSTALL_DIR}/workspace"' in postinst
+    assert 'SKILL_HOME="${WORKSPACE_DIR}/.topsailai/skills"' in postinst
     assert 'ln -sfn "${INSTALL_DIR}/skills/${SKILL_NAME}"' in postinst
+    # The skill is discovered from this project's own workspace, so no global
+    # skill home is resolved and no link is placed outside the install tree.
+    assert "resolve_home" not in postinst
+    assert "TOPSAILAI_HOME" not in postinst
+
+
+def test_postrm_removes_only_the_workspace_skill_link():
+    postrm = _read(POSTRM)
+    assert 'SKILL_HOME="${WORKSPACE_DIR}/.topsailai/skills"' in postrm
+    assert 'if [ -L "${SKILL_HOME}/${SKILL_NAME}" ]' in postrm
+    assert "resolve_home" not in postrm
