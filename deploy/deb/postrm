@@ -13,13 +13,40 @@ set -euo pipefail
 
 INSTALL_DIR="__INSTALL_DIR__"
 STATE_DIR="${INSTALL_DIR}/.state"
+SKILL_NAME="topsailai-weixin"
 
 function log() {
     echo "[topsailai-weixin] $*"
 }
 
+# Same resolution order as the postinst, so the link that is removed is the link
+# that was created.
+function resolve_home() {
+    if [ -n "${TOPSAILAI_HOME:-}" ]; then
+        printf '%s' "${TOPSAILAI_HOME}"
+        return 0
+    fi
+    if [ -n "${HOME:-}" ]; then
+        printf '%s/.topsailai' "${HOME}"
+        return 0
+    fi
+    printf '%s' '/topsailai'
+}
+
 case "${1:-}" in
     remove|purge)
+        # The skill link points into the package's own files, so it is removed
+        # here: once dpkg has deleted those files the link is dangling, and a
+        # dangling entry in the skill directory makes an agent load a skill
+        # whose document no longer exists. Only a link this package created is
+        # removed; a real directory at that path belongs to the operator.
+        SKILL_HOME="$(resolve_home)/skills"
+        if [ -L "${SKILL_HOME}/${SKILL_NAME}" ]; then
+            rm -f "${SKILL_HOME}/${SKILL_NAME}"
+            log "removed skill link ${SKILL_HOME}/${SKILL_NAME}"
+        elif [ -e "${SKILL_HOME}/${SKILL_NAME}" ]; then
+            log "kept ${SKILL_HOME}/${SKILL_NAME}: it is not a link this package created"
+        fi
         if [ -d "${STATE_DIR}" ]; then
             log "preserving ${STATE_DIR}; it holds the bot credentials"
             log "delete it manually only when the bot identity should be discarded"

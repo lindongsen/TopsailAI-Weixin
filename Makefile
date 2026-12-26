@@ -111,6 +111,9 @@ PAYLOAD_DOCS := \
 	docs/DEVELOPMENT.md \
 	docs/State_Hooks.md
 
+PAYLOAD_SKILLS := \
+	skills/topsailai-weixin/SKILL.md
+
 PAYLOAD_DATA := \
 	README.md \
 	README.zh-TW.md \
@@ -119,7 +122,7 @@ PAYLOAD_DATA := \
 	config/weixin.env \
 	deploy/topsailai-weixin.service
 
-PAYLOAD := $(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) $(PAYLOAD_SCRIPTS) $(PAYLOAD_DOCS) $(PAYLOAD_DATA)
+PAYLOAD := $(PAYLOAD_LISTENER) $(PAYLOAD_HOOKS) $(PAYLOAD_TOOLS) $(PAYLOAD_SCRIPTS) $(PAYLOAD_DOCS) $(PAYLOAD_SKILLS) $(PAYLOAD_DATA)
 
 # Files that must never appear in the package. Checked by verify-package.
 FORBIDDEN := \
