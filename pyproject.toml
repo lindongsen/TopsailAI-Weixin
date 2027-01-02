@@ -1,6 +1,6 @@
 [project]
 name = "topsailai-im"
-version = "0.1.2"
+version = "0.1.3"
 description = "WeChat iLink Bot bridge for TopsailAI agents"
 requires-python = ">=3.11"
 dependencies = [
